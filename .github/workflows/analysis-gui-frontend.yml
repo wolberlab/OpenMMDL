@@ -1,0 +1,40 @@
+name: Analysis GUI frontend
+
+on:
+  push:
+    paths:
+      - 'frontend/**'
+      - 'openmmdl/openmmdl_analysis_gui/static/**'
+      - '.github/workflows/analysis-gui-frontend.yml'
+  pull_request:
+    paths:
+      - 'frontend/**'
+      - 'openmmdl/openmmdl_analysis_gui/static/**'
+      - '.github/workflows/analysis-gui-frontend.yml'
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend/analysis_gui
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/analysis_gui/package-lock.json
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+      # The package ships the built bundle, so a source change without a rebuild would go unnoticed.
+      - name: Check the committed bundle matches the sources
+        run: |
+          npm run build
+          git diff --exit-code -- ../../openmmdl/openmmdl_analysis_gui/static \
+            || { echo "::error::Run 'npm run build' in frontend/analysis_gui and commit the static files."; exit 1; }

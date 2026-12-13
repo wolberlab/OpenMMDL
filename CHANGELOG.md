@@ -32,11 +32,14 @@ talagayev, MarvinTaterra
 - Added `openmmdl check` for testing correct installation (2026-05-03, PR#207)
 
 ### Fixed
+- Fixed CI, which failed because runner images no longer ship conda
+  (2026-12-13)
 - Fixed peptide pharmacophore error (2026-05-18, PR#209)
 - Fixed remaining water type recognition errors (2026-04-29, PR#205)
 - Fixed `OPC` water recognition error (2026-04-28, PR#204)
 
 ### Changed
+- Changed supported Python versions to 3.11-3.13 (2026-12-13)
 - Changed `-n` to optional to fix peptide issues in `OpenMMDL Analysis` (2026-05-13, PR#208)
 - Changed imports to lightweight imports in `OpenMMDL Analysis` (2026-05-03, PR#206)
 

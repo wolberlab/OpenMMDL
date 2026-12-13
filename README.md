@@ -60,7 +60,7 @@ Open a new terminal and clone this repository
 
 #### Install all required dependencies in a separate environment
 
-**OpenMMDL** supports Python 3.11-3.12 and uses several packages, which can
+**OpenMMDL** supports Python 3.11-3.13 and uses several packages, which can
 be easily installed on a separate environment using conda (we recommend
 using miniconda):
 

@@ -24,7 +24,7 @@ This can be achieved by using the following command lines:
     cd ~
     git clone https://github.com/wolberlab/OpenMMDL
 
-**OpenMMDL** supports Python 3.11-3.12 and uses several packages, which can be installed in a separate conda environment (we recommend miniconda):
+**OpenMMDL** supports Python 3.11-3.13 and uses several packages, which can be installed in a separate conda environment (we recommend miniconda):
 
 .. code-block:: text
 
