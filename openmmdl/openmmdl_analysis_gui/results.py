@@ -379,6 +379,24 @@ def _schema_figures(root, folder):
     }
 
 
+def _bridging_waters(df, feature_cols, kinds):
+    """[frame, water index] of every frame with a water bridge, per interaction; like
+    BarcodeGenerator's water-ID barcode, a frame counts its first bridging water."""
+    import pandas as pd
+
+    if "WATER_IDX" not in df.columns:
+        return {}
+    result = {}
+    for column in feature_cols:
+        if kinds[column] != "waterbridge":
+            continue
+        rows = df.loc[df[column] == 1, ["FRAME", "WATER_IDX"]]
+        rows = rows.assign(WATER=pd.to_numeric(rows["WATER_IDX"], errors="coerce"))
+        rows = rows.dropna(subset=["WATER"]).drop_duplicates("FRAME")
+        result[column] = [[int(f), int(w)] for f, w in zip(rows["FRAME"], rows["WATER"])]
+    return result
+
+
 def load_schema(root, schema_dir):
     root = Path(root).resolve()
     folder = root / schema_dir
@@ -414,6 +432,7 @@ def load_schema(root, schema_dir):
     return {
         "frames": frames,
         "features": features,
+        "bridgingWaters": _bridging_waters(df, feature_cols, kinds),
         "topModes": _top_modes(folder),
         "figures": _schema_figures(root, folder),
     }
@@ -441,6 +460,113 @@ def frame_interactions(root, schema_dir, frame):
             }
         )
     return result
+
+
+# --- pharmacophore -------------------------------------------------------------------------
+
+# Interaction kinds PharmacophoreGenerator turns into LigandScout features.
+PHARMACOPHORE_TYPES = {
+    "hydrophobic": "H",
+    "acceptor": "HBA",
+    "donor": "HBD",
+    "pistacking": "AR",
+    "saltbridge_pi": "PI",
+    "saltbridge_ni": "NI",
+}
+
+
+def _mean(points):
+    return [round(sum(axis) / len(points), 3) for axis in zip(*points)]
+
+
+def pharmacophore(root, schema_dir, frames=None):
+    """Pharmacophore features over the given frames (all when None), as PharmacophoreGenerator
+    builds them: each interaction at the mean of its ligand (and protein) points."""
+    df, feature_cols, kinds = _frames_df(Path(root).resolve(), schema_dir)
+    if frames is not None:
+        df = df.loc[df["FRAME"].isin([int(f) for f in frames])]
+    features = []
+    for column in feature_cols:
+        ftype = PHARMACOPHORE_TYPES.get(kinds[column])
+        if ftype is None:
+            continue
+        rows = df.loc[df[column] == 1]
+        if rows.empty:
+            continue
+        lig = [parse_xyz(v) for v in rows["LIGCOO"]]
+        prot = [parse_xyz(v) for v in rows["PROTCOO"]]
+        if ftype in ("H", "PI", "NI"):
+            points = [p for p in lig if p is not None]
+            if not points:
+                continue
+            ligand, partner = _mean(points), None
+        else:
+            pairs = [(a, b) for a, b in zip(lig, prot) if a is not None and b is not None]
+            if not pairs:
+                continue
+            ligand, partner = _mean([a for a, _ in pairs]), _mean([b for _, b in pairs])
+            if ligand == partner:
+                continue
+        features.append(
+            {
+                "id": column,
+                "type": ftype,
+                "ligand": ligand,
+                "partner": partner,
+                "frames": int(rows["FRAME"].nunique()),
+            }
+        )
+    return {"frames": int(df["FRAME"].nunique()), "features": features}
+
+
+# --- methods / provenance ------------------------------------------------------------------
+
+# PLIP settings reported in a methods section: (config attribute, description, relation, unit).
+PLIP_CUTOFFS = [
+    ("HYDROPH_DIST_MAX", "hydrophobic contacts", "≤", "Å"),
+    ("HBOND_DIST_MAX", "hydrogen bonds, donor–acceptor distance", "≤", "Å"),
+    ("HBOND_DON_ANGLE_MIN", "hydrogen bonds, donor angle", "≥", "°"),
+    ("PISTACK_DIST_MAX", "π-stacking, ring centroid distance", "≤", "Å"),
+    ("PISTACK_ANG_DEV", "π-stacking, deviation from parallel or perpendicular", "≤", "°"),
+    ("PISTACK_OFFSET_MAX", "π-stacking, offset", "≤", "Å"),
+    ("PICATION_DIST_MAX", "π-cation interactions", "≤", "Å"),
+    ("SALTBRIDGE_DIST_MAX", "salt bridges", "≤", "Å"),
+    ("HALOGEN_DIST_MAX", "halogen bonds", "≤", "Å"),
+    ("WATER_BRIDGE_MINDIST", "water bridges, water–partner distance", "≥", "Å"),
+    ("WATER_BRIDGE_MAXDIST", "water bridges, water–partner distance", "≤", "Å"),
+    ("METAL_DIST_MAX", "metal complexes", "≤", "Å"),
+]
+METHODS_PACKAGES = ["openmmdl", "plip", "prolif", "MDAnalysis", "rdkit"]
+
+
+def methods_info(root):
+    """Package versions and the interaction-detection cutoffs of a results folder, for a methods text."""
+    from importlib import metadata
+
+    versions = {}
+    for name in METHODS_PACKAGES:
+        try:
+            versions[name] = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            continue
+    run = _read_run_file(Path(root).resolve()) or {}
+    engine = (run.get("values") or {}).get("interaction_package") or "plip"
+    cutoffs = []
+    if engine == "plip":
+        from plip.basic import config
+
+        cutoffs = [
+            {
+                "name": name,
+                "description": text,
+                "relation": relation,
+                "value": getattr(config, name),
+                "unit": unit,
+            }
+            for name, text, relation, unit in PLIP_CUTOFFS
+            if hasattr(config, name)
+        ]
+    return {"versions": versions, "engine": engine, "cutoffs": cutoffs}
 
 
 # --- 2D ligand depiction ---------------------------------------------------------------------

@@ -119,6 +119,8 @@ export interface TopMode {
 export interface SchemaData {
   frames: number[];
   features: Feature[];
+  /** Per water-bridge interaction: [frame, water index] of every frame where it is present. */
+  bridgingWaters: Record<string, [number, number][]>;
   topModes: TopMode[] | null;
   figures: {
     arranged: string | null;
@@ -134,6 +136,26 @@ export interface FrameInteraction {
   ligand: [number, number, number];
   partner: [number, number, number];
   water: [number, number, number] | null;
+}
+
+export type Vec3 = [number, number, number];
+export type PharmType = 'H' | 'HBA' | 'HBD' | 'AR' | 'PI' | 'NI';
+
+export interface PharmFeature {
+  id: string;
+  type: PharmType;
+  ligand: Vec3;
+  /** Protein end of a vector (HBA, HBD) or plane normal (AR) feature. */
+  partner: Vec3 | null;
+  frames: number;
+}
+
+export interface Pharmacophore {frames: number; features: PharmFeature[]}
+
+export interface MethodsInfo {
+  versions: Record<string, string>;
+  engine: string;
+  cutoffs: {name: string; description: string; relation: '≤' | '≥'; value: number; unit: string}[];
 }
 
 export interface LigandDepiction {
@@ -206,6 +228,9 @@ export const api = {
   schema: (root: string, dir: string) => request<SchemaData>(`/api/results/schema?${query({root, dir})}`),
   frameInteractions: (root: string, dir: string, frame: number) =>
     request<FrameInteraction[]>(`/api/results/frame-interactions?${query({root, dir, frame})}`),
+  pharmacophore: (root: string, dir: string, frames: number[] | null) =>
+    request<Pharmacophore>('/api/results/pharmacophore', post({root, dir, frames})),
+  methods: (root: string) => request<MethodsInfo>(`/api/results/methods?${query({root})}`),
   ligand2d: (root: string, ligand: string) =>
     request<LigandDepiction>(`/api/results/ligand2d?${query({root, ligand})}`),
   async lignetwork(root: string, dir: string, ligand: string, features: string[]): Promise<string> {

@@ -1,5 +1,5 @@
-import {api, FileEntry} from '../api';
-import {formatBytes, h, icon} from '../dom';
+import {api, FileEntry} from '../core/api';
+import {formatBytes, h, icon} from '../core/dom';
 import {ResultsContext} from './context';
 
 function lightbox(src: string, name: string): void {

@@ -1,7 +1,7 @@
-import {api, LigandDepiction} from '../api';
-import {typeInfo} from '../colors';
-import {clear, h, hideTooltip, s, showTooltip} from '../dom';
-import {FeatureView} from './context';
+import {api, LigandDepiction} from '../../core/api';
+import {typeInfo} from '../../core/colors';
+import {clear, h, hideTooltip, s, showTooltip} from '../../core/dom';
+import {FeatureView} from '../context';
 
 const cache = new Map<string, Promise<LigandDepiction>>();
 

@@ -242,6 +242,64 @@ def test_frame_interactions_return_geometry(results_folder):
     assert results.frame_interactions(results_folder, "BindingModes_residue", 4) == []
 
 
+def test_pharmacophore_places_features_like_the_generator(results_folder):
+    data = results.pharmacophore(results_folder, "BindingModes_residue")
+    assert data["frames"] == 4
+    features = {f["id"]: f for f in data["features"]}
+    assert features[FEATURES[0]] == {
+        "id": FEATURES[0],
+        "type": "NI",
+        "ligand": [1.0, 2.0, 3.0],
+        "partner": None,
+        "frames": 3,
+    }
+    assert features[FEATURES[1]]["type"] == "HBA"
+    assert features[FEATURES[1]]["partner"] == [4.0, 6.0, 3.0]
+    assert features[FEATURES[2]]["type"] == "H"
+
+    subset = results.pharmacophore(results_folder, "BindingModes_residue", frames=[2])
+    assert subset["frames"] == 1
+    assert [f["id"] for f in subset["features"]] == [FEATURES[0]]
+
+
+def test_bridging_waters_take_the_first_water_of_each_frame():
+    import pandas as pd
+
+    bridge = "62ARGA_4201_waterbridge"
+    df = pd.DataFrame(
+        {
+            "FRAME": [1, 1, 2, 3, 4],
+            "WATER_IDX": ["4414", "4500", "4414.0", "skip", "4472"],
+            bridge: [1, 1, 1, 1, 0],
+            FEATURES[1]: [0, 0, 0, 0, 1],
+        }
+    )
+    kinds = {bridge: "waterbridge", FEATURES[1]: "acceptor"}
+    waters = results._bridging_waters(df, [bridge, FEATURES[1]], kinds)
+    assert waters == {bridge: [[1, 4414], [2, 4414]]}
+    assert results._bridging_waters(df.drop(columns="WATER_IDX"), [bridge], kinds) == {}
+
+
+def test_api_pharmacophore(client, results_folder):
+    response = client.post(
+        "/api/results/pharmacophore",
+        json={"root": str(results_folder), "dir": "BindingModes_residue", "frames": [1, 3]},
+    )
+    assert response.status_code == 200
+    assert {f["type"] for f in response.get_json()["features"]} == {"NI", "HBA", "H"}
+
+
+def test_methods_info_reports_versions_and_plip_cutoffs(client, results_folder):
+    info = client.get(
+        "/api/results/methods", query_string={"root": str(results_folder)}
+    ).get_json()
+    assert info["engine"] == "plip"
+    assert "MDAnalysis" in info["versions"]
+    cutoffs = {c["name"]: c for c in info["cutoffs"]}
+    assert cutoffs["HBOND_DIST_MAX"]["unit"] == "Å" and cutoffs["HBOND_DIST_MAX"]["value"] > 0
+    assert cutoffs["WATER_BRIDGE_MINDIST"]["relation"] == "≥"
+
+
 def test_load_summary(results_folder):
     summary = results.load_summary(results_folder)
     assert summary["ligand"] == "UNK" and summary["threshold"] == 30

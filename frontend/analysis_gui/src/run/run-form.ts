@@ -1,6 +1,6 @@
-import {api, CommandPreview, OptionField, OptionSchema, RunSnapshot, TopologyInfo} from './api';
-import {clear, formatBytes, h, icon, toast} from './dom';
-import {pickPath} from './picker';
+import {api, CommandPreview, OptionField, OptionSchema, RunSnapshot, TopologyInfo} from '../core/api';
+import {clear, formatBytes, h, icon, toast} from '../core/dom';
+import {pickPath} from '../core/picker';
 
 interface FormState {
   values: Record<string, unknown>;

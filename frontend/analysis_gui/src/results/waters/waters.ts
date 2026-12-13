@@ -1,16 +1,21 @@
-import {api} from '../api';
-import {h} from '../dom';
-import {ResultsContext} from './context';
-import {InteractionsPanel} from './interactions';
+import {api} from '../../core/api';
+import {h} from '../../core/dom';
+import {ResultsContext} from '../context';
+import {InteractionsPanel} from '../interactions/interactions';
+import {WaterBridgePies} from './water-pies';
 
 /** Water bridges from the interaction analysis and the stable-water clusters (-w). */
 export class WatersPanel {
   readonly el: HTMLElement;
   private bridges: InteractionsPanel | null = null;
+  private pies: WaterBridgePies | null = null;
 
   constructor(ctx: ResultsContext, showExtra: (path: string | null) => void) {
     const hasBridges = ctx.features.some((f) => f.type === 'waterbridge');
-    if (hasBridges) this.bridges = new InteractionsPanel(ctx, (type) => type === 'waterbridge');
+    if (hasBridges) {
+      this.bridges = new InteractionsPanel(ctx, (type) => type === 'waterbridge');
+      this.pies = new WaterBridgePies(ctx);
+    }
     const stable = ctx.summary.stableWaters;
 
     const stableSection = stable.length ? h('div', null, ...stable.map((run) => h('div', {style: {marginBottom: '14px'}},
@@ -34,10 +39,13 @@ export class WatersPanel {
       this.bridges ? this.bridges.el : h('div', {class: 'oa-empty'}, 'No water bridges were found.'),
       ctx.summary.interactingWaters.length ? h('div', {class: 'oa-small oa-muted', style: {margin: '8px 0 0'}},
         `${ctx.summary.interactingWaters.length} water molecules form bridges; the 3D view shows them (toggle “Waters”).`) : null,
+      this.pies ? h('div', {style: {marginTop: '22px'}}, h('h3', {style: {margin: '0 0 6px', fontSize: '16px'}}, 'Bridging water molecules'),
+        this.pies.el) : null,
       h('div', {style: {marginTop: '22px'}}, h('h3', {style: {margin: '0 0 10px', fontSize: '16px'}}, 'Stable waters'), stableSection));
   }
 
   dispose(): void {
     this.bridges?.dispose();
+    this.pies?.dispose();
   }
 }

@@ -1,3 +1,5 @@
+import type {BindingMode} from '../compute/derive';
+
 /** Interaction types as named by OpenMMDL's barcode grouping, with display colours.
  * Hues follow OpenMMDL's 2D binding-mode figures; UI shades are darkened for contrast on white. */
 export interface InteractionType {key: string; label: string; color: string; halo: string}
@@ -21,6 +23,25 @@ export function typeInfo(key: string): InteractionType {
   return BY_KEY.get(key) ?? {key, label: key, color: '#64748b', halo: 'rgb(148,163,184)'};
 }
 
+const RANK = new Map(TYPES.map((t, i) => [t.key, i]));
+
+export function typeRank(key: string): number {
+  return RANK.get(key) ?? 99;
+}
+
+/** Red, green and blue of a #rrggbb colour, scaled to 0–max. */
+export function rgb(hex: string, max = 255): [number, number, number] {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => (c * max) / 255) as [number, number, number];
+}
+
+/** The colour a share t of the way from hex to target. */
+export function mix(hex: string, target: string, t: number): string {
+  const a = rgb(hex);
+  const b = rgb(target);
+  return `#${a.map((v, i) => Math.round(v + (b[i] - v) * t).toString(16).padStart(2, '0')).join('')}`;
+}
+
 /** Node colours of OpenMMDL's Markov chain figures. */
 export const MARKOV_COLORS = {
   notTop10: {color: '#87ceeb', label: 'Not among the 10 most frequent modes'},
@@ -36,3 +57,8 @@ export const MODE_PALETTE = [
   '#ec4899', '#84cc16',
 ];
 export const MODE_OTHER = '#cbd5e1';
+
+/** Colour of a binding mode by rank: the 10 most frequent get the palette, the rest grey. */
+export function modeColor(mode: BindingMode | undefined): string {
+  return mode && mode.rank < MODE_PALETTE.length ? MODE_PALETTE[mode.rank] : MODE_OTHER;
+}

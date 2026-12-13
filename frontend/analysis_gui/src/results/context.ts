@@ -1,6 +1,6 @@
-import {Feature, SchemaData, Summary} from '../api';
-import {typeInfo} from '../colors';
-import {BindingMode, decodeRuns, deriveModes, markov, MarkovResult, ModeResult} from '../derive';
+import {Feature, SchemaData, Summary} from '../core/api';
+import {typeInfo} from '../core/colors';
+import {BindingMode, decodeRuns, deriveModes, markov, MarkovResult, ModeInput, ModeResult} from '../compute/derive';
 
 export interface FeatureView extends Feature {
   flags: Uint8Array;
@@ -16,6 +16,10 @@ type Events = {
   modes: ModeResult;
   markov: MarkovResult;
   hoverFeatures: string[];
+  /** The frame range or the minimal occupancy changed. */
+  filter: null;
+  /** Frame under the mouse in any time chart, or null. */
+  hoverFrame: number | null;
 };
 
 type Listener<T> = (value: T) => void;
@@ -47,6 +51,17 @@ export class ResultsContext {
   /** Interactions switched off by the user; hidden in 2D, network and 3D. */
   hidden = new Set<string>();
   selectedMode: BindingMode | null = null;
+  /** Analysed-frame positions every statistic is computed over: [start, end). */
+  range: {start: number; end: number};
+  /** Interactions present in fewer frames of the range (%) are hidden in the statistics views. */
+  minOccupancy = 0;
+  /** Time charts show only the frames of the range. */
+  zoomCharts = false;
+  /** Switches the results viewer to a tab, set by the viewer. */
+  openTab: ((tab: string) => void) | null = null;
+  /** Trajectory frames between consecutive analysed frames (the median step). */
+  readonly stride: number;
+  private counts = new Map<string, number>();
   private listeners = new Map<keyof Events, Set<Listener<unknown>>>();
 
   constructor(readonly summary: Summary, readonly schemaId: string, readonly schemaDir: string,
@@ -63,9 +78,73 @@ export class ResultsContext {
     this.byId = new Map(this.features.map((f) => [f.id, f]));
     this.threshold = summary.threshold;
     this.minTransition = summary.minTransition;
-    this.modes = deriveModes(this.features, this.nFrames, this.threshold);
-    this.markov = markov(this.modes.labels, this.minTransition);
+    this.range = {start: 0, end: this.nFrames};
+    const steps = this.frames.slice(1).map((f, i) => f - this.frames[i]).sort((a, b) => a - b);
+    this.stride = steps[Math.floor(steps.length / 2)] ?? 1;
+    [this.modes, this.markov] = this.derive();
     this.frame = this.frames[0] ?? 0;
+  }
+
+  /** Modes and Markov chain over the range; positions stay whole-trajectory, frames outside get label -1. */
+  private derive(): [ModeResult, MarkovResult] {
+    const {start, end} = this.range;
+    const sliced: ModeInput[] = this.features.map((f) => {
+      const flags = f.flags.subarray(start, end);
+      let count = 0;
+      for (const flag of flags) count += flag;
+      return {id: f.id, flags, count};
+    });
+    this.counts = new Map(sliced.map((f) => [f.id, f.count]));
+    const local = deriveModes(sliced, end - start, this.threshold);
+    for (const mode of local.modes) {
+      mode.positions = mode.positions.map((p) => p + start);
+      mode.first += start;
+      mode.representative += start;
+    }
+    const labels = new Int32Array(this.nFrames).fill(-1);
+    labels.set(local.labels, start);
+    return [{...local, labels}, markov(local.labels, this.minTransition)];
+  }
+
+  get rangeLength(): number {
+    return this.range.end - this.range.start;
+  }
+
+  /** Share of the range's frames in which the interaction is present (0–1). */
+  share(f: FeatureView): number {
+    return (this.counts.get(f.id) ?? 0) / Math.max(this.rangeLength, 1);
+  }
+
+  /** Whether an interaction passes the minimal occupancy. */
+  shown(f: FeatureView): boolean {
+    return 100 * this.share(f) >= this.minOccupancy - 1e-9;
+  }
+
+  setRange(start: number, end: number): void {
+    start = Math.max(0, Math.min(start, this.nFrames - 2));
+    end = Math.min(this.nFrames, Math.max(end, start + 2));
+    if (start === this.range.start && end === this.range.end) return;
+    this.range = {start, end};
+    this.rederive();
+    this.emit('filter', null);
+  }
+
+  setMinOccupancy(pct: number): void {
+    this.minOccupancy = pct;
+    this.emit('filter', null);
+  }
+
+  setZoomCharts(zoom: boolean): void {
+    this.zoomCharts = zoom;
+    this.emit('filter', null);
+  }
+
+  private rederive(): void {
+    const previous = this.selectedMode;
+    [this.modes, this.markov] = this.derive();
+    this.emit('modes', this.modes);
+    this.emit('markov', this.markov);
+    if (previous) this.selectMode(this.modeAt(this.frames[previous.representative]), false);
   }
 
   get root(): string {
@@ -118,6 +197,10 @@ export class ResultsContext {
     this.emit('features', this.selected);
   }
 
+  hoverFrame(frame: number | null): void {
+    this.emit('hoverFrame', frame);
+  }
+
   hoverFeatures(ids: string[]): void {
     this.emit('hoverFeatures', ids);
   }
@@ -144,17 +227,12 @@ export class ResultsContext {
 
   setThreshold(threshold: number): void {
     this.threshold = threshold;
-    const previous = this.selectedMode;
-    this.modes = deriveModes(this.features, this.nFrames, threshold);
-    this.emit('modes', this.modes);
-    this.markov = markov(this.modes.labels, this.minTransition);
-    this.emit('markov', this.markov);
-    if (previous) this.selectMode(this.modeAt(this.frames[previous.representative]), false);
+    this.rederive();
   }
 
   setMinTransition(value: number): void {
     this.minTransition = value;
-    this.markov = markov(this.modes.labels, value);
+    this.markov = markov(this.modes.labels.subarray(this.range.start, this.range.end), value);
     this.emit('markov', this.markov);
   }
 

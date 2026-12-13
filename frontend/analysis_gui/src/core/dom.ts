@@ -70,10 +70,13 @@ const ICONS = {
   reset: ['M3 12a9 9 0 1 0 3-6.7', 'M3 4v5h5'],
   x: ['M6 6l12 12', 'M18 6L6 18'],
   layers: ['M12 3l9 5-9 5-9-5z', 'M3 13l9 5 9-5'],
+  pharm: ['M9 6.5a3 3 0 1 0 6 0 3 3 0 1 0-6 0', 'M3 17a3 3 0 1 0 6 0 3 3 0 1 0-6 0',
+    'M15 17a3 3 0 1 0 6 0 3 3 0 1 0-6 0', 'M10.5 9l-3 5.5', 'M13.5 9l3 5.5'],
   download: ['M12 4v11', 'M7 10l5 5 5-5', 'M5 20h14'],
   search: ['M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z', 'M20 20l-4-4'],
   prev: ['M15 6l-6 6 6 6'],
   next: ['M9 6l6 6-6 6'],
+  down: ['M6 9l6 6 6-6'],
 };
 
 let tooltipEl: HTMLDivElement | null = null;
@@ -120,4 +123,19 @@ export function formatBytes(n: number): string {
 
 export function pct(value: number, digits = 1): string {
   return `${value.toFixed(digits)}%`;
+}
+
+/** A button that toggles a pop-up panel under it; a click elsewhere closes the panel. */
+export function menuButton(button: HTMLButtonElement, pop: HTMLElement, onOpen: () => void): {el: HTMLElement; dispose: () => void} {
+  pop.style.display = 'none';
+  const el = h('div', {class: 'oa-menu'}, button, pop);
+  button.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const open = pop.style.display === 'none';
+    pop.style.display = open ? 'flex' : 'none';
+    if (open) onOpen();
+  });
+  const close = (e: MouseEvent) => { if (!el.contains(e.target as Node)) pop.style.display = 'none'; };
+  document.addEventListener('click', close);
+  return {el, dispose: () => document.removeEventListener('click', close)};
 }

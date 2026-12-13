@@ -185,6 +185,20 @@ def api_frame_interactions():
     return jsonify(results.frame_interactions(root, request.args.get("dir", ""), frame))
 
 
+@app.route("/api/results/methods")
+def api_methods():
+    return jsonify(results.methods_info(_results_root()))
+
+
+@app.route("/api/results/pharmacophore", methods=["POST"])
+def api_pharmacophore():
+    body = request.get_json(force=True)
+    root = Path(body.get("root", "")).expanduser().resolve()
+    if not root.is_dir():
+        raise FileNotFoundError(str(root))
+    return jsonify(results.pharmacophore(root, body.get("dir", ""), body.get("frames")))
+
+
 @app.route("/api/results/ligand2d")
 def api_ligand2d():
     try:

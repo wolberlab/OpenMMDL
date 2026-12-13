@@ -1,4 +1,4 @@
-import {h, icon} from './dom';
+import {h, icon} from './core/dom';
 
 export interface RecentEntry {
   root: string;

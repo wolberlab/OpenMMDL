@@ -195,3 +195,99 @@ export function markov(labels: Int32Array, minTransitionPct: number): MarkovResu
   }).sort((a, b) => b.occurrences - a.occurrences);
   return {nodes, edges, hiddenModes: occurrences.size - nodes.length};
 }
+
+export interface WaterSlice {
+  /** Water index, or null for the merged small waters. */
+  water: number | null;
+  frames: number;
+}
+
+/** Frames per bridging water, most frequent first. As in OpenMMDL's water-bridge pie charts,
+ * waters under minPct of the bridged frames are merged into one slice. */
+export function waterSlices(pairs: [number, number][], minPct = 7): WaterSlice[] {
+  const counts = new Map<number, number>();
+  for (const [, water] of pairs) counts.set(water, (counts.get(water) ?? 0) + 1);
+  const limit = (minPct / 100) * pairs.length;
+  const slices: WaterSlice[] = [];
+  let small = 0;
+  for (const [water, frames] of [...counts].sort((a, b) => b[1] - a[1] || a[0] - b[0])) {
+    if (frames < limit) small += frames;
+    else slices.push({water, frames});
+  }
+  if (small) slices.push({water: null, frames: small});
+  return slices;
+}
+
+export interface Lifetimes {
+  /** Times the interaction formed inside the range. */
+  events: number;
+  /** Of those, still formed at the end of the range (right-censored). */
+  censored: number;
+  /** Kaplan–Meier survival: [frames since formed, probability still formed]. */
+  survival: [number, number][];
+  /** Restricted mean lifetime (area under the survival curve), in frames. */
+  mean: number;
+  longest: number;
+}
+
+/** Each uninterrupted run of frames in [start, end) is one event; a run still going at the end is censored. */
+export function lifetimes(flags: ArrayLike<number>, start = 0, end = flags.length): Lifetimes {
+  const runs: {length: number; censored: boolean}[] = [];
+  let open = -1;
+  for (let i = start; i < end; i++) {
+    if (flags[i] && open < 0) open = i;
+    if (!flags[i] && open >= 0) {
+      runs.push({length: i - open, censored: false});
+      open = -1;
+    }
+  }
+  if (open >= 0) runs.push({length: end - open, censored: true});
+  const survival: [number, number][] = [[0, 1]];
+  let s = 1;
+  let mean = 0;
+  let previous = 0;
+  for (const length of [...new Set(runs.map((r) => r.length))].sort((a, b) => a - b)) {
+    mean += s * (length - previous);
+    previous = length;
+    const atRisk = runs.filter((r) => r.length >= length).length;
+    const ended = runs.filter((r) => r.length === length && !r.censored).length;
+    if (ended) {
+      s *= 1 - ended / atRisk;
+      survival.push([length, s]);
+    }
+  }
+  return {events: runs.length, censored: runs.filter((r) => r.censored).length, survival, mean: runs.length ? mean : 0,
+    longest: Math.max(0, ...runs.map((r) => r.length))};
+}
+
+/** Tanimoto similarity of two frames' fingerprints (two empty fingerprints count as identical). */
+export function tanimoto(features: {flags: ArrayLike<number>}[], a: number, b: number): number {
+  let both = 0;
+  let either = 0;
+  for (const f of features) {
+    const x = f.flags[a];
+    const y = f.flags[b];
+    if (x && y) both++;
+    if (x || y) either++;
+  }
+  return either ? both / either : 1;
+}
+
+/** Next (dir 1) or previous (dir −1) position in [start, end) whose label differs from the one at from, else −1. */
+export function nextChange(labels: ArrayLike<number>, from: number, dir: 1 | -1, start = 0, end = labels.length): number {
+  for (let p = from + dir; p >= start && p < end; p += dir) if (labels[p] !== labels[from]) return p;
+  return -1;
+}
+
+/** Per frame, the share of the reference frame's interactions present; null when it has none. */
+export function contactRecall(features: {flags: ArrayLike<number>}[], reference: number, n: number): Float32Array | null {
+  const native = features.filter((f) => f.flags[reference]);
+  if (!native.length) return null;
+  const recall = new Float32Array(n);
+  for (let p = 0; p < n; p++) {
+    let kept = 0;
+    for (const f of native) kept += f.flags[p] ? 1 : 0;
+    recall[p] = kept / native.length;
+  }
+  return recall;
+}

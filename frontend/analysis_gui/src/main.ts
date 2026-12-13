@@ -1,10 +1,10 @@
 import './styles.css';
-import {clear, h} from './dom';
+import {clear, h} from './core/dom';
 import {homePage, rememberResults} from './home';
-import {pickPath} from './picker';
+import {pickPath} from './core/picker';
 import {ResultsViewer, ViewerParams} from './results/viewer';
-import {runFormPage} from './run-form';
-import {runMonitorPage} from './run-monitor';
+import {runFormPage} from './run/run-form';
+import {runMonitorPage} from './run/run-monitor';
 
 declare global {
   interface Window {

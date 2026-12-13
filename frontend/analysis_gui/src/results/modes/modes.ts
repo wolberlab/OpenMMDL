@@ -1,9 +1,9 @@
-import {TYPES, typeInfo} from '../colors';
-import {clear, h, hideTooltip, pct, showTooltip} from '../dom';
-import {canvasToPng, download, downloadCsv, exportButtons, safeName, standaloneSvg, svgToPng} from '../export';
-import {BindingMode} from '../derive';
-import {drawBarcode, frameAxis, positionAt} from './barcode';
-import {FeatureView, ResultsContext} from './context';
+import {TYPES, typeInfo, typeRank} from '../../core/colors';
+import {clear, h, hideTooltip, pct, showTooltip} from '../../core/dom';
+import {canvasToPng, download, downloadCsv, exportButtons, safeName, standaloneSvg, svgToPng} from '../../core/export';
+import {BindingMode} from '../../compute/derive';
+import {drawBarcode, frameAxis, positionAt} from '../charts/barcode';
+import {FeatureView, ResultsContext} from '../context';
 import {Ligand2D} from './ligand2d';
 import {LigandNetwork} from './network2d';
 
@@ -168,15 +168,14 @@ export class ModesPanel {
   private drawStrips(): void {
     const cursor = this.ctx.position(this.ctx.frame);
     const c = cursor >= 0 ? cursor : null;
-    for (const card of this.cards.values()) drawBarcode(card.canvas, modeFlags(card.mode, this.ctx.nFrames), '#4f46e5', c);
+    for (const card of this.cards.values()) drawBarcode(card.canvas, modeFlags(card.mode, this.ctx.nFrames), '#4f46e5', c, this.ctx.range);
     const mode = this.current();
-    if (mode) drawBarcode(this.timeline, modeFlags(mode, this.ctx.nFrames), '#4f46e5', c);
+    if (mode) drawBarcode(this.timeline, modeFlags(mode, this.ctx.nFrames), '#4f46e5', c, this.ctx.range);
   }
 
   private modeFeatures(mode: BindingMode): FeatureView[] {
-    const typeOrder = new Map(TYPES.map((t, i) => [t.key, i]));
     return mode.features.map((id) => this.ctx.byId.get(id)!).filter(Boolean)
-      .sort((a, b) => (typeOrder.get(a.type) ?? 99) - (typeOrder.get(b.type) ?? 99) || b.count - a.count);
+      .sort((a, b) => typeRank(a.type) - typeRank(b.type) || b.count - a.count);
   }
 
   private renderDetail(): void {

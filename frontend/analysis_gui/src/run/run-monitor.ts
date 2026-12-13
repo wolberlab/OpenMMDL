@@ -1,5 +1,5 @@
-import {api, RunSnapshot} from './api';
-import {clear, h, icon, toast} from './dom';
+import {api, RunSnapshot} from '../core/api';
+import {clear, h, icon, toast} from '../core/dom';
 import {analysisSteps, GROUP_TITLES, matchSteps} from './run-steps';
 
 const BAR_RE = /^(.*?):?\s*(\d+)%\|[^|]*\|\s*(\d+)\/(\d+)\s*\[([^<\]]*)<([^,\]]*)(?:,\s*([^\]]*))?\]/;

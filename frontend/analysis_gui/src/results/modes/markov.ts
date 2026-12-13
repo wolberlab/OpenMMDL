@@ -1,11 +1,12 @@
-import {api, LigandDepiction} from '../api';
-import {MARKOV_COLORS, MODE_OTHER, MODE_PALETTE} from '../colors';
-import {clear, h, hideTooltip, icon, pct, s, showTooltip} from '../dom';
-import {BindingMode, MarkovEdge, MarkovNode, ThirdColor} from '../derive';
-import {svgExportButtons} from '../export';
-import {drawCategories, frameAxis, positionAt} from './barcode';
-import {FeatureView, ResultsContext} from './context';
+import {api, LigandDepiction} from '../../core/api';
+import {MARKOV_COLORS, mix, MODE_OTHER, modeColor} from '../../core/colors';
+import {clear, h, hideTooltip, icon, pct, s, showTooltip} from '../../core/dom';
+import {BindingMode, MarkovEdge, MarkovNode, ThirdColor} from '../../compute/derive';
+import {svgExportButtons} from '../../core/export';
+import {drawCategories, frameAxis, positionAt} from '../charts/barcode';
+import {FeatureView, ResultsContext} from '../context';
 import {depiction, ligandThumbnail} from './ligand2d';
+import {ModeDwell} from './mode-dwell';
 import {thresholdControl} from './modes';
 
 const W = 900;
@@ -48,18 +49,6 @@ interface EdgeView {
   g: SVGGElement;
   paths: SVGPathElement[];
   label: SVGTextElement;
-}
-
-export function modeColor(mode: BindingMode | undefined): string {
-  return mode && mode.rank < MODE_PALETTE.length ? MODE_PALETTE[mode.rank] : MODE_OTHER;
-}
-
-function mix(hex: string, target: string, t: number): string {
-  const a = parseInt(hex.slice(1), 16);
-  const b = parseInt(target.slice(1), 16);
-  const ch = (n: number, shift: number) => (n >> shift) & 255;
-  const c = [16, 8, 0].map((sh) => Math.round(ch(a, sh) + (ch(b, sh) - ch(a, sh)) * t));
-  return `#${c.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
 }
 
 /** Mean number of consecutive frames a mode lasts once entered. */
@@ -195,6 +184,7 @@ export class MarkovPanel {
   private side = h('div', {class: 'oa-legend'});
   private ethogram = h('canvas', {class: 'oa-ethogram'});
   private disposers: (() => void)[] = [];
+  private dwell: ModeDwell;
   private resize = new ResizeObserver(() => this.drawEthogram());
   private layout: Layout;
   private svg: SVGSVGElement | null = null;
@@ -207,6 +197,8 @@ export class MarkovPanel {
   private structures = stored(STRUCTURES_KEY) === 'true';
   private ligand: LigandDepiction | null = null;
   private tips = new Map<number, HTMLElement>();
+  private live: SVGElement | null = null;
+  private liveMode = -1;
 
   constructor(private ctx: ResultsContext) {
     this.layout = stored(LAYOUT_KEY) === 'circle' ? 'circle' : 'force';
@@ -238,6 +230,7 @@ export class MarkovPanel {
         this.withLigand(() => this.renderGraph());
       }}, 'Structures');
     const figures = ctx.data.figures.markov;
+    this.dwell = new ModeDwell(ctx);
     this.el = h('div', null,
       h('div', {class: 'oa-panel-head'},
         h('div', null, h('h3', null, 'Markov chain of binding modes'),
@@ -255,7 +248,7 @@ export class MarkovPanel {
       h('div', {class: 'oa-markov'},
         h('div', null, this.graph,
           h('div', {class: 'oa-small oa-muted', style: {marginTop: '12px'}}, 'Binding mode of every analysed frame (10 most frequent coloured)'),
-          this.ethogram, frameAxis(ctx.frames)),
+          this.ethogram, frameAxis(ctx.frames), this.dwell.el),
         h('div', null, this.side,
           figures.length ? h('div', {class: 'oa-small', style: {marginTop: '14px'}},
             h('div', {class: 'oa-muted'}, 'OpenMMDL figures from the run (large images):'),
@@ -272,8 +265,9 @@ export class MarkovPanel {
     this.resize.observe(this.ethogram);
     this.disposers.push(
       ctx.on('markov', () => this.render()),
+      ctx.on('filter', () => this.drawEthogram()),
       ctx.on('mode', () => { this.applyFocus(); this.renderSide(); }),
-      ctx.on('frame', () => this.drawEthogram()),
+      ctx.on('frame', () => { this.drawEthogram(); this.markLive(); }),
     );
     this.render();
     if (canDraw) this.withLigand(() => this.structures && this.renderGraph());
@@ -311,7 +305,31 @@ export class MarkovPanel {
     const colors = new Map<number, string>();
     for (const m of this.ctx.modes.modes) colors.set(m.index, modeColor(m));
     const cursor = this.ctx.position(this.ctx.frame);
-    drawCategories(this.ethogram, this.ctx.modes.labels, (label) => colors.get(label) ?? MODE_OTHER, cursor >= 0 ? cursor : null);
+    drawCategories(this.ethogram, this.ctx.modes.labels, (label) => colors.get(label) ?? MODE_OTHER, cursor >= 0 ? cursor : null,
+      this.ctx.range);
+  }
+
+  /** Outline the node of the shown frame's mode; when the frame moves to another mode, flash the edge taken. */
+  private markLive(): void {
+    const mode = this.ctx.modeAt(this.ctx.frame)?.index ?? -1;
+    if (mode === this.liveMode) return;
+    const view = this.nodes.get(mode);
+    const edge = this.edges.find((e) => e.edge.from === this.liveMode && e.edge.to === mode);
+    if (edge) {
+      edge.g.classList.remove('flash');
+      void edge.g.getBoundingClientRect();
+      edge.g.classList.add('flash');
+    }
+    this.liveMode = mode;
+    this.live?.remove();
+    this.live = null;
+    if (!view) return;
+    const pad = 9;
+    this.live = view.card
+      ? s('rect', {class: 'oa-mk-live', x: -view.card.hw - pad, y: -view.card.hh - pad, width: 2 * (view.card.hw + pad),
+        height: 2 * (view.card.hh + pad), rx: 14})
+      : s('circle', {class: 'oa-mk-live', r: view.r + pad + 6});
+    view.g.prepend(this.live);
   }
 
   private renderGraph(): void {
@@ -332,10 +350,10 @@ export class MarkovPanel {
     const views: NodeView[] = nodes.map((node) => {
       const share = Math.sqrt(node.occurrences / maxOcc);
       // Cards keep the depiction's aspect ratio; r (their half width) drives layout spacing.
-      const hh = 25 + 15 * share;
+      const hh = 21 + 12 * share;
       const card = drawn ? {hw: hh * 1.36, hh} : null;
       return {node, mode: this.modeByIndex(node.mode), x: 0, y: 0, card,
-        r: card ? card.hw : 15 + 23 * share, g: s('g')};
+        r: card ? card.hw : 11 + 17 * share, g: s('g')};
     });
     if (this.layout === 'force') forceLayout(views, edges);
     else circleLayout(views);
@@ -415,6 +433,9 @@ export class MarkovPanel {
     this.applyView();
     this.graph.append(svg);
     this.applyFocus();
+    this.live = null;
+    this.liveMode = -1;
+    this.markLive();
     const hidden = hiddenModes + Math.max(0, allNodes.length - nodes.length);
     if (hidden)
       this.graph.append(h('div', {class: 'oa-small oa-muted', style: {marginTop: '6px'}},
@@ -658,7 +679,7 @@ export class MarkovPanel {
       'Node size = occurrence. Ring = how often the mode persists from one frame to the next. Edge width = share of frames.'));
     const mode = this.ctx.selectedMode;
     if (!mode) {
-      this.side.append(h('div', {class: 'oa-small oa-muted', style: {marginTop: '12px'}}, 'Click a node to inspect a mode.'));
+      this.side.append(h('div', {class: 'oa-small oa-muted', style: {marginTop: '12px'}}, 'Click a node to inspect a mode. The orange outline marks the mode of the shown frame: press play (or Space) to follow the ligand through the chain.'));
       return;
     }
     const node = this.ctx.markov.nodes.find((n) => n.mode === mode.index);
@@ -690,6 +711,7 @@ export class MarkovPanel {
 
   dispose(): void {
     this.resize.disconnect();
+    this.dwell.dispose();
     this.disposers.forEach((d) => d());
   }
 }

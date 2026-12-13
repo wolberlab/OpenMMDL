@@ -1,14 +1,15 @@
-import {api, SchemaData, Summary} from '../api';
-import {clear, h, icon, toast} from '../dom';
+import {api, SchemaData, Summary} from '../core/api';
+import {clear, h, icon, toast} from '../core/dom';
 import {ResultsContext} from './context';
 import {FilesPanel} from './files';
-import {InteractionsPanel} from './interactions';
-import {MarkovPanel} from './markov';
-import {ModesPanel} from './modes';
+import {FilterBar} from './filters';
+import {InteractionsPanel} from './interactions/interactions';
+import {MarkovPanel} from './modes/markov';
+import {ModesPanel} from './modes/modes';
 import {OverviewPanel} from './overview';
-import {RmsdPanel} from './rmsd';
-import {View3D} from './view3d';
-import {WatersPanel} from './waters';
+import {RmsdPanel} from './rmsd/rmsd';
+import {View3D} from './view3d/view3d';
+import {WatersPanel} from './waters/waters';
 
 type Layout = 'docked' | 'full' | 'report';
 
@@ -58,6 +59,7 @@ export class ResultsViewer {
   readonly el = h('div');
   private ctx: ResultsContext | null = null;
   private view3d: View3D | null = null;
+  private filterBar: FilterBar | null = null;
   private panels = new Map<string, Panel>();
   private layout: Layout = stored(LAYOUT_KEY, 'docked') as Layout;
   private tab: string;
@@ -99,6 +101,11 @@ export class ResultsViewer {
     this.teardown();
     this.ctx = new ResultsContext(summary, id, schema.dir, data);
     if (frame !== undefined) this.ctx.frame = frame;
+    this.ctx.openTab = (tab) => this.showTab(tab);
+    this.ctx.on('modes', (modes) => {
+      const count = this.el.querySelector('.oa-tab[data-tab="modes"] .count');
+      if (count) count.textContent = String(modes.modes.length);
+    });
     this.params = {...this.params, schema: id};
     this.view3d = new View3D(this.ctx);
     this.build();
@@ -111,6 +118,8 @@ export class ResultsViewer {
     this.panels.clear();
     this.view3d?.dispose();
     this.view3d = null;
+    this.filterBar?.dispose();
+    this.filterBar = null;
   }
 
   private panel(id: string): Panel {
@@ -152,6 +161,9 @@ export class ResultsViewer {
       summary.schemas.length > 1 ? h('div', {class: 'oa-bar-group'}, h('span', {class: 'oa-bar-label'}, 'Partners'), schemaSeg) : null,
       h('div', {class: 'oa-bar-group'}, h('span', {class: 'oa-bar-label'}, 'Layout'), layoutSeg),
       h('button', {class: 'oa-btn oa-btn-sm', title: 'Read the folder again', onclick: () => this.reload()}, icon('reset'), 'Reload')));
+    this.filterBar?.dispose();
+    this.filterBar = new FilterBar(ctx);
+    this.el.append(this.filterBar.el);
     this.body = h('div');
     this.el.append(this.body);
     this.arrange();
@@ -179,7 +191,7 @@ export class ResultsViewer {
       const tabs = this.layout === 'full' ? [...TABS.slice(0, 1), {id: '3d', label: '3D view'}, ...TABS.slice(1)] : TABS;
       if (this.layout === 'docked' && this.tab === '3d') this.tab = 'overview';
       const strip = h('div', {class: 'oa-tabs', role: 'tablist'});
-      const host = h('div');
+      const host = h('div', {class: 'oa-tab-host'});
       for (const tab of tabs) {
         const count = tab.id === 'interactions' ? ctx.features.length : tab.id === 'modes' ? ctx.modes.modes.length : null;
         strip.append(h('button', {class: `oa-tab ${tab.id === this.tab ? 'active' : ''}`, role: 'tab', dataset: {tab: tab.id},

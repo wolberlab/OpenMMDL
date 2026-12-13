@@ -1,6 +1,6 @@
-import {api} from '../api';
-import {clear, h} from '../dom';
-import {FeatureView, ResultsContext} from './context';
+import {api} from '../../core/api';
+import {clear, h} from '../../core/dom';
+import {FeatureView, ResultsContext} from '../context';
 
 const cache = new Map<string, Promise<string>>();
 let visScript: Promise<string> | null = null;

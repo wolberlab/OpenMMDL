@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {decodeRuns, deriveModes, markov, passingFeatures} from '../src/derive.ts';
+import {decodeRuns, deriveModes, markov, passingFeatures, waterSlices} from '../src/compute/derive.ts';
 
 const flags = (bits: string) => Uint8Array.from(bits, (b) => Number(b));
 const feature = (id: string, bits: string) => {
@@ -63,4 +63,11 @@ test('markov colours top modes by the third of the trajectory they mostly occupy
   assert.equal(color(0), 'first');
   assert.equal(color(1), 'second');
   assert.equal(color(2), 'third');
+});
+
+test('waterSlices counts frames per water and merges the rare ones', () => {
+  const pairs: [number, number][] = [[1, 7], [2, 7], [3, 9], [4, 7], ...Array.from({length: 16}, (_, i): [number, number] => [5 + i, 9])];
+  pairs.push([30, 11]);
+  assert.deepEqual(waterSlices(pairs), [{water: 9, frames: 17}, {water: 7, frames: 3}, {water: null, frames: 1}]);
+  assert.deepEqual(waterSlices([]), []);
 });

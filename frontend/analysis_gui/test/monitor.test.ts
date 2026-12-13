@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {analysisSteps, matchSteps} from '../src/run-steps.ts';
+import {analysisSteps, matchSteps} from '../src/run/run-steps.ts';
 
 const LOG = [
   'INFO: Files are preprocessed',

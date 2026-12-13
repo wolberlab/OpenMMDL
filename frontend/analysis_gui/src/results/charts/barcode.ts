@@ -1,4 +1,4 @@
-import {h} from '../dom';
+import {h} from '../../core/dom';
 
 /** Size a canvas to its CSS box at device resolution; returns the 2D context and size. */
 export function fitCanvas(canvas: HTMLCanvasElement): {g: CanvasRenderingContext2D; w: number; h: number} | null {
@@ -15,13 +15,31 @@ export function fitCanvas(canvas: HTMLCanvasElement): {g: CanvasRenderingContext
   return {g, w, h};
 }
 
-/** Draw presence runs of a 0/1 frame sequence, plus an optional frame cursor. */
-export function drawBarcode(canvas: HTMLCanvasElement, flags: Uint8Array, color: string, cursor: number | null): void {
+/** Presence runs of a 0/1 frame sequence; with more frames than pixel pairs, bar height is the share per column. */
+export function drawBarcode(canvas: HTMLCanvasElement, flags: Uint8Array, color: string, cursor: number | null,
+  range: FrameRange | null = null): void {
   const fit = fitCanvas(canvas);
   if (!fit) return;
   const {g, w, h} = fit;
   const n = flags.length;
   g.fillStyle = color;
+  if (n > w / 2) {
+    const bins = Math.max(1, Math.floor(w / 2));
+    for (let b = 0; b < bins; b++) {
+      const i0 = Math.floor((b * n) / bins);
+      const i1 = Math.max(i0 + 1, Math.floor(((b + 1) * n) / bins));
+      let sum = 0;
+      for (let i = i0; i < i1; i++) sum += flags[i];
+      if (!sum) continue;
+      const x0 = Math.floor((b * w) / bins);
+      const x1 = Math.floor(((b + 1) * w) / bins);
+      const bar = Math.max(1, Math.round((h * sum) / (i1 - i0)));
+      g.fillRect(x0, h - bar, Math.max(1, x1 - x0), bar);
+    }
+    shadeOutside(g, range, n, w, h);
+    drawCursor(g, cursor, n, w, h);
+    return;
+  }
   let start = -1;
   for (let i = 0; i <= n; i++) {
     if (i < n && flags[i]) {
@@ -33,12 +51,13 @@ export function drawBarcode(canvas: HTMLCanvasElement, flags: Uint8Array, color:
       start = -1;
     }
   }
+  shadeOutside(g, range, n, w, h);
   drawCursor(g, cursor, n, w, h);
 }
 
 /** Colour every frame position by a category index (mode ethogram). */
 export function drawCategories(canvas: HTMLCanvasElement, labels: ArrayLike<number>, color: (label: number) => string,
-  cursor: number | null): void {
+  cursor: number | null, range: FrameRange | null = null): void {
   const fit = fitCanvas(canvas);
   if (!fit) return;
   const {g, w, h} = fit;
@@ -52,7 +71,20 @@ export function drawCategories(canvas: HTMLCanvasElement, labels: ArrayLike<numb
       start = i;
     }
   }
+  shadeOutside(g, range, n, w, h);
   drawCursor(g, cursor, n, w, h);
+}
+
+export interface FrameRange {start: number; end: number}
+
+/** Wash out the frames outside the analysed range. */
+function shadeOutside(g: CanvasRenderingContext2D, range: FrameRange | null, n: number, w: number, h: number): void {
+  if (!range || (range.start <= 0 && range.end >= n)) return;
+  g.fillStyle = 'rgba(148, 163, 184, 0.7)';
+  const x0 = Math.round((range.start / n) * w);
+  const x1 = Math.round((range.end / n) * w);
+  g.fillRect(0, 0, x0, h);
+  g.fillRect(x1, 0, w - x1, h);
 }
 
 function drawCursor(g: CanvasRenderingContext2D, cursor: number | null, n: number, w: number, h: number): void {
