@@ -291,3 +291,72 @@ export function contactRecall(features: {flags: ArrayLike<number>}[], reference:
   }
   return recall;
 }
+
+/** Counts of values[start..end) in `bins` equal bins between lo and hi; values outside go to the end bins. */
+export function histogram(values: ArrayLike<number>, lo: number, hi: number, bins: number, start = 0,
+  end = values.length): number[] {
+  const counts = new Array<number>(bins).fill(0);
+  const width = (hi - lo) / bins || 1;
+  for (let i = start; i < end; i++) counts[Math.min(bins - 1, Math.max(0, Math.floor((values[i] - lo) / width)))]++;
+  return counts;
+}
+
+export interface WaterResidence {
+  /** Distinct water molecules that bridge. */
+  waters: number;
+  /** Times the next analysed frame has another water at the bridge. */
+  exchanges: number;
+  /** Mean and longest uninterrupted stay of one water, in analysed frames. */
+  meanStay: number;
+  longest: number;
+  longestWater: number | null;
+}
+
+/** Residence of the bridging waters of one water bridge between positions start and end: a stay is a
+ * run of consecutive analysed frames with the same water. */
+export function waterResidence(pairs: [number, number][], frames: number[], start = 0, end = frames.length): WaterResidence {
+  const position = new Map(frames.map((f, i) => [f, i]));
+  const water = new Map<number, number>();
+  for (const [frame, w] of pairs) {
+    const p = position.get(frame);
+    if (p !== undefined && p >= start && p < end) water.set(p, w);
+  }
+  const stays: {water: number; length: number}[] = [];
+  let exchanges = 0;
+  for (let p = start; p < end; p++) {
+    const w = water.get(p);
+    if (w === undefined) continue;
+    const previous = water.get(p - 1);
+    if (p > start && previous === w) stays[stays.length - 1].length++;
+    else {
+      if (p > start && previous !== undefined) exchanges++;
+      stays.push({water: w, length: 1});
+    }
+  }
+  const longest = stays.reduce<{water: number; length: number} | null>((a, s) => (!a || s.length > a.length ? s : a), null);
+  return {waters: new Set(water.values()).size, exchanges, meanStay: stays.length ? stays.reduce((a, s) => a + s.length, 0) / stays.length : 0,
+    longest: longest?.length ?? 0, longestWater: longest?.water ?? null};
+}
+
+/** Smallest difference between two angles in degrees (0–180). */
+export function angleGap(a: number, b: number): number {
+  return Math.abs((((a - b) % 360) + 540) % 360 - 180);
+}
+
+/** Where a dihedral mostly is (the centre, in 15° steps, of the 60° window holding most frames, and
+ * the share of frames in it) and how often it jumps by more than 60° between consecutive analysed
+ * frames. Unlike fixed staggered wells this suits planar bonds too, whose minima are at 0° and 180°. */
+export function torsionSummary(angles: ArrayLike<number>, positions: number[]): {peak: number; share: number; jumps: number} {
+  let peak = 0;
+  let most = -1;
+  for (let centre = -180; centre < 180; centre += 15) {
+    const near = positions.filter((p) => angleGap(angles[p], centre) <= 30).length;
+    if (near > most) [peak, most] = [centre, near];
+  }
+  let jumps = 0;
+  positions.forEach((p, k) => {
+    const q = positions[k - 1];
+    if (k > 0 && q === p - 1 && angleGap(angles[p], angles[q]) > 60) jumps++;
+  });
+  return {peak, share: Math.max(most, 0) / Math.max(positions.length, 1), jumps};
+}

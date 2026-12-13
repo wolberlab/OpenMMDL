@@ -190,13 +190,111 @@ def api_methods():
     return jsonify(results.methods_info(_results_root()))
 
 
-@app.route("/api/results/pharmacophore", methods=["POST"])
-def api_pharmacophore():
+def _json_root(trajectory=False):
+    """The JSON body and its results folder; with trajectory, the structure files must be inside it."""
     body = request.get_json(force=True)
     root = Path(body.get("root", "")).expanduser().resolve()
     if not root.is_dir():
         raise FileNotFoundError(str(root))
+    if trajectory:
+        _inside(root, body.get("pdb", ""))
+        _inside(root, body.get("traj", ""))
+    return body, root
+
+
+@app.route("/api/results/pharmacophore", methods=["POST"])
+def api_pharmacophore():
+    body, root = _json_root()
     return jsonify(results.pharmacophore(root, body.get("dir", ""), body.get("frames")))
+
+
+@app.route("/api/results/dynamics", methods=["POST"])
+def api_dynamics():
+    body, root = _json_root(trajectory=True)
+    try:
+        data = results.dynamics(
+            root,
+            body["pdb"],
+            body["traj"],
+            body.get("ligand"),
+            body.get("peptide"),
+            body.get("frames") or [],
+            body.get("rmsfFrames"),
+        )
+    except ValueError as error:
+        raise BadRequest(str(error))
+    return jsonify(data)
+
+
+@app.route("/api/results/distances", methods=["POST"])
+def api_distances():
+    body, root = _json_root(trajectory=True)
+    return jsonify(
+        results.interaction_distances(
+            root,
+            body.get("dir", ""),
+            body["pdb"],
+            body["traj"],
+            body.get("features") or [],
+            body.get("frames") or [],
+        )
+    )
+
+
+@app.route("/api/results/measure", methods=["POST"])
+def api_measure():
+    body, root = _json_root(trajectory=True)
+    return jsonify(
+        results.atom_measures(
+            root, body["pdb"], body["traj"], body.get("sets") or [], body.get("frames") or []
+        )
+    )
+
+
+@app.route("/api/results/pose-rmsd", methods=["POST"])
+def api_pose_rmsd():
+    body, root = _json_root(trajectory=True)
+    try:
+        data = results.pose_rmsd(
+            root,
+            body["pdb"],
+            body["traj"],
+            body.get("ligand"),
+            body.get("peptide"),
+            int(body["frameA"]),
+            int(body["frameB"]),
+        )
+    except ValueError as error:
+        raise BadRequest(str(error))
+    return jsonify(data)
+
+
+@app.route("/api/results/stream-atoms")
+def api_stream_atoms():
+    root = _results_root()
+    _inside(root, _arg("pdb"))
+    _inside(root, _arg("traj"))
+    atoms = results.stream_atoms(
+        root, _arg("pdb"), _arg("traj"), _arg("ligand", False), _arg("peptide", False)
+    )
+    return jsonify(atoms.tolist())
+
+
+@app.route("/api/results/coords-batch")
+def api_coords_batch():
+    root = _results_root()
+    _inside(root, _arg("pdb"))
+    _inside(root, _arg("traj"))
+    data = results.frame_batch(
+        root,
+        _arg("pdb"),
+        _arg("traj"),
+        int(_arg("start")),
+        min(int(_arg("count")), 64),
+        _arg("ligand", False),
+        _arg("peptide", False),
+    )
+    return Response(data, mimetype="application/octet-stream")
 
 
 @app.route("/api/results/ligand2d")
@@ -229,7 +327,10 @@ def api_lignetwork():
 @app.route("/api/results/coords")
 def api_coords():
     root = _results_root()
-    data = results.frame_coordinates(root, _arg("pdb"), _arg("traj"), int(_arg("frame")))
+    fit_to = _arg("fitTo", False)
+    data = results.frame_coordinates(
+        root, _arg("pdb"), _arg("traj"), int(_arg("frame")), int(fit_to) if fit_to else None
+    )
     return Response(data, mimetype="application/octet-stream")
 
 

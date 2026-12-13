@@ -97,6 +97,12 @@ Tabs:
     is one event; Kaplan–Meier survival curves count stretches still formed at the end of the range
     as censored. The table gives the events, the mean lifetime (area under the curve) and the
     longest stretch, in trajectory frames.
+  * *Distances*: the distance between the ligand and protein side of each interaction in every
+    frame, present or not, against the cutoff PLIP detects it by (hydrophobic contacts between the
+    closest carbons, H-bonds between donor and acceptor, salt bridges and π interactions between
+    the group centres). Interactions that are nearly formed show up here. It shows the selected
+    interactions, else the six most frequent; water bridges and metal complexes have no single
+    distance.
 
   With more frames than the barcode has pixels, each column shows the share of its frames with the
   interaction as bar height.
@@ -110,6 +116,13 @@ Tabs:
     the 3D view always show the same interactions;
   * the representative frame (the frame whose contacts are closest to the mode average) and where
     the mode occurs along the trajectory.
+
+  *Compare binding modes* puts two modes side by side: their share of frames, representative
+  frames, mean ligand RMSD (from *RMSD over time*, over each mode's frames) and number of
+  interactions; the ligand RMSD between their representative poses, once fitted on the protein
+  backbone (how far the pose moves in the pocket) and once with the ligands fitted onto each other
+  (how different their shapes are); and which interactions and residues they share or have alone.
+  The 3D view overlays the two modes at the same time.
 
 * **Markov chain**: the transitions between binding modes as an interactive graph, recomputed with
   the rules of the analysis (minimal transition share as ``-m``, node colours by the third of the
@@ -131,11 +144,36 @@ Tabs:
   interaction-fingerprint similarity between frames (Tanimoto of the frames' interaction sets, with
   the binding mode of every frame along the edges) next to the frame-to-frame RMSD figure if it was
   computed. Blocks on the diagonal of the similarity map are binding modes.
+* **Dynamics**: computed from the trajectory the first time the tab opens (a few seconds for a
+  hundred frames). *Frames* at the top chooses what the RMSF, the means and the distributions cover:
+  the frame range, or one binding mode's frames (picked there, in the table below, or anywhere else
+  in the GUI). *Ligand flexibility* colours every heavy atom of the ligand by its RMSF over those
+  frames, from green (least mobile) to red, on the 2D depiction and, with *Colour the 3D ligand*, in 3D. *Fit on protein*
+  fits every frame on the protein backbone, so it includes the whole ligand moving in the pocket;
+  *Fit on ligand* fits the ligand onto its own mean structure and leaves only its internal
+  flexibility. *Protein flexibility* is the Cα RMSF per residue, with the residues that interact with
+  the ligand marked in green. *Ligand properties* shows, for every frame, the buried fraction (share
+  of the ligand's own surface covered by the receptor), the solvent-accessible surface in the
+  complex, the 3D polar surface area of the ligand alone (N, O and their hydrogens), the radius of
+  gyration and the intramolecular H-bonds (donor–acceptor ≤ 3.0 Å, angle ≥ 150°, at least three
+  bonds apart), each with its distribution over the chosen frames; a table gives their means for the
+  frame range and for each of the 10 most frequent binding modes; the arrow next to a mode lists its
+  interactions, with a link to the *Binding modes* tab. Surfaces are computed with MDTraj's
+  Shrake–Rupley (probe 1.4 Å) without waters. *Torsions* numbers every rotatable bond of a
+  small-molecule ligand on its depiction and shows each as a dial: the dihedral of every chosen
+  frame around the circle, time running outwards, with where the angle mostly is and how often it
+  jumps by more than 60° between consecutive frames. *Pocket exit* is the distance of the ligand
+  centre from its position in the first analysed frame (fitted on the protein backbone), with the
+  frames beyond an adjustable threshold flagged. *Measurements* follows the distances, angles and
+  dihedrals of atoms picked with *Measure* in the 3D view. A new frame range only recomputes the
+  RMSF.
 * **Waters**: water bridges over time and, if ``-w`` was used, the stable water clusters, which can
   be shown in 3D. For every water bridge a pie chart shows which water molecules mediate it (as the
   ``Barcodes/Waterbridge_Piecharts`` figures; waters under 7% of the bridged frames are merged), and a
   strip below shows the bridging water of every frame, so exchanges are visible. Click a slice to
-  show a frame with that water.
+  show a frame with that water. Above them, *water sites* gives per bridge the number of waters,
+  the exchanges (another water in the next analysed frame), and the mean and longest stay of one
+  water: a long stay points to a structural water, many exchanges to a transient one.
 * **Files**: every file of the folder; figures are shown as a gallery. *All figures (.zip)*,
   *Everything (.zip)* and *Folder (.zip)* download them as one archive.
 
@@ -149,7 +187,10 @@ and zoom:
 * **Binding modes**: the 2D depiction as SVG or PNG, the ProLIF network as PNG, and all binding
   modes of the current threshold as CSV (frames, representative frame, interactions).
 * **Interactions**: the barcode chart as PNG and the interactions with their frames as CSV.
-* **3D view**: *PNG* saves the current view at twice the screen resolution.
+* **3D view**: *PNG* saves the current view at twice the screen resolution; *PDB* saves the
+  structure as loaded (protein, ligand and bridging waters) with the coordinates of the frame shown.
+* **Dynamics**: the RMSF picture as SVG or PNG, and the atom RMSF, residue RMSF and ligand
+  properties of every frame as CSV.
 * **Pharmacophore**: *Download .pml* saves the shown features as a LigandScout pharmacophore.
 
 In the Markov chain, *Structures* draws every binding mode as the ligand with that mode's
@@ -172,6 +213,18 @@ dashed lines. It can also show:
 * **Clouds**: the points of ``clouds.json`` for each interaction type, either as dots or as a
   smoothed surface enclosing where the interaction occurs in at least the chosen share of frames.
 * the bridging waters.
+* **Compare**: two binding modes at their representative frames at once. The view shows the first
+  one with its interactions; the ligand and interacting residues of the second are overlaid in
+  violet, fitted on the protein backbone of the shown frame, so it is visible whether the modes are
+  the same pose with other contacts or different poses. The choice is shared with *Compare binding
+  modes* in the *Binding modes* tab, which lists what differs.
+* **Measure**: choose *Distance* (two atoms), *Angle* (three) or *Dihedral* (four) and click the
+  atoms (a click on a stick takes its nearest atom). Each measurement is followed over the
+  trajectory in *Dynamics › Measurements* and drawn in 3D; add as many as needed.
+
+To play long trajectories smoothly, the 3D view fetches only the atoms it draws (backbones, the
+ligand, cofactors, waters and the residues within 10 Å of the ligand), 16 frames at a time; the
+other side chains keep the coordinates of the topology. *PDB* still saves every atom of the frame.
 
 .. note::
 

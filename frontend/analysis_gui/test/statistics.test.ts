@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {contactRecall, lifetimes, nextChange, tanimoto} from '../src/compute/derive.ts';
+import {contactRecall, histogram, lifetimes, nextChange, tanimoto, angleGap, torsionSummary, waterResidence} from '../src/compute/derive.ts';
 import {methodsText} from '../src/compute/methods.ts';
 
 const bits = (s: string) => Uint8Array.from(s, Number);
@@ -56,4 +56,28 @@ test('methodsText names the frames, criteria and threshold', () => {
   assert.match(text, /hydrogen bonds, donor–acceptor distance ≤ 4\.1 Å; hydrogen bonds, donor angle ≥ 100°; water bridges, water–partner distance ≥ 2\.5 Å/);
   assert.match(text, /at least 40% of the frames, giving 42 binding modes/);
   assert.match(text, /fewer than 30% of the frames are not shown/);
+});
+
+test('histogram counts the values of the range into equal bins and clamps the edges', () => {
+  assert.deepEqual(histogram([0, 1, 2, 3, 4, 9], 0, 4, 2), [2, 4]);
+  assert.deepEqual(histogram([0, 1, 2, 3, 4, -1], 0, 4, 4, 1, 4), [0, 1, 1, 1]);
+});
+
+test('water residence counts stays, exchanges and the longest stay inside the range', () => {
+  const frames = [10, 20, 30, 40, 50, 60, 70];
+  const pairs: [number, number][] = [[10, 5], [20, 5], [30, 7], [50, 7], [60, 7], [70, 9]];
+  assert.deepEqual(waterResidence(pairs, frames), {waters: 3, exchanges: 2, meanStay: 1.5, longest: 2, longestWater: 5});
+  assert.deepEqual(waterResidence(pairs, frames, 3, 6), {waters: 1, exchanges: 0, meanStay: 2, longest: 2, longestWater: 7});
+});
+
+test('torsion summary finds the main sector, also around 0° and across ±180°, and counts jumps', () => {
+  assert.equal(angleGap(170, -170), 20);
+  const planar = [-20, 10, 25, -5, 30, -15];
+  assert.deepEqual(torsionSummary(planar, [0, 1, 2, 3, 4, 5]), {peak: 0, share: 1, jumps: 0});
+  const flipping = [175, -178, 179, 60, 65, -177];
+  const summary = torsionSummary(flipping, [0, 1, 2, 3, 4, 5]);
+  assert.equal(Math.abs(summary.peak), 180);
+  assert.equal(summary.share, 4 / 6);
+  assert.equal(summary.jumps, 2);
+  assert.equal(torsionSummary(flipping, [0, 2, 4]).jumps, 0);
 });

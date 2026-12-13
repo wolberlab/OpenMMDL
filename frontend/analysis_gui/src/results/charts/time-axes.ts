@@ -108,6 +108,8 @@ export interface TimeChart {
 interface TimeChartOptions {
   height: number;
   yMax: number;
+  /** Bottom of the y axis; 0 unless given. */
+  yMin?: number;
   yTicks: number[];
   yFormat: (v: number) => string;
   /** Trajectory frame nearest to the pointer at plot x; by default the nearest analysed frame. */
@@ -124,7 +126,8 @@ export function timeChart(ctx: ResultsContext, o: TimeChartOptions): TimeChart {
   const [x0, x1] = !ctx.zoomCharts && o.domain ? o.domain : [lo, hi];
   const plotW = W - M.left - M.right;
   const xOf = (f: number) => M.left + ((f - x0) / Math.max(x1 - x0, 1)) * plotW;
-  const yOf = (v: number) => H - M.bottom - (v / o.yMax) * (H - M.top - M.bottom);
+  const yMin = o.yMin ?? 0;
+  const yOf = (v: number) => H - M.bottom - ((v - yMin) / (o.yMax - yMin || 1)) * (H - M.top - M.bottom);
   const svg = s('svg', {class: 'oa-chart', viewBox: `0 0 ${W} ${H}`});
   const plot = s('g');
   svg.append(plot);
@@ -179,17 +182,17 @@ function trackLine(ctx: ResultsContext, svg: SVGSVGElement, xOf: (frame: number)
   return ctx.on(event, move);
 }
 
-/** One value per analysed frame as a line, with its mean over the range as a dashed reference. */
+/** One value per analysed frame as a line, with its mean over the range (or over the given
+ * positions, such as a binding mode's frames) as a dashed reference. */
 export function frameLineChart(ctx: ResultsContext, values: ArrayLike<number>, o: Omit<TimeChartOptions, 'nearest' | 'domain'> & {
-  color: string; meanLabel: (mean: number) => string}): TimeChart {
+  color: string; meanLabel: (mean: number) => string; meanOver?: number[]}): TimeChart {
   const chart = timeChart(ctx, o);
   const {frames, range} = ctx;
   const {from, to} = chartFrames(ctx);
   let d = '';
   for (let p = from; p < to; p++) d += `${d ? 'L' : 'M'}${chart.xOf(frames[p]).toFixed(1)},${chart.yOf(values[p]).toFixed(1)}`;
-  let sum = 0;
-  for (let p = range.start; p < range.end; p++) sum += values[p];
-  const mean = sum / Math.max(range.end - range.start, 1);
+  const over = o.meanOver ?? Array.from({length: range.end - range.start}, (_, k) => range.start + k);
+  const mean = over.reduce((sum, p) => sum + values[p], 0) / Math.max(over.length, 1);
   const xEnd = chart.xOf(frames[range.end - 1]);
   chart.plot.append(s('path', {d, fill: 'none', stroke: o.color, 'stroke-width': 1.8, 'stroke-linejoin': 'round'}),
     s('line', {class: 'ref', x1: chart.xOf(frames[range.start]), x2: xEnd, y1: chart.yOf(mean), y2: chart.yOf(mean)}),

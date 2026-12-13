@@ -6,6 +6,8 @@ import {clear, h, icon, toast} from '../../core/dom';
 import {download, safeName} from '../../core/export';
 import {CloudLayer} from './clouds';
 import {ResultsContext} from '../context';
+import {CompareModes} from './compare';
+import {MeasureTool} from './measure';
 import {PharmacophoreLayer} from './pharmacophore';
 
 type Rgb = [number, number, number];
@@ -20,6 +22,8 @@ const FRAME_CACHE = 64;
 const CARTOON_OPACITY = 0.6;
 /** Frames fetched ahead of the playhead while playing. */
 const PREFETCH = 6;
+/** Consecutive frames fetched in one request once the streamed atoms are known. */
+const BATCH = 16;
 
 /** Docked NGL view of the analysed complex, following the results context. */
 export class View3D {
@@ -27,6 +31,9 @@ export class View3D {
   private stage: NGL.Stage | null = null;
   private comp: NGL.StructureComponent | null = null;
   private cartoonRep: NGL.RepresentationElement | null = null;
+  private ligandRep: NGL.RepresentationElement | null = null;
+  private ligandColors: Map<number, string> | null = null;
+  private ligandScheme: string | null = null;
   private siteRep: NGL.RepresentationElement | null = null;
   private focusRep: NGL.RepresentationElement | null = null;
   private labelRep: NGL.RepresentationElement | null = null;
@@ -34,9 +41,14 @@ export class View3D {
   private lineComp: NGL.Component | null = null;
   private extraComp: NGL.Component | null = null;
   private frameCache = new Map<number, Promise<Float32Array>>();
+  private batches = new Map<number, Promise<Float32Array>>();
+  /** Atoms whose coordinates are fetched per frame, and the topology coordinates the others keep. */
+  private stream: {atoms: number[]; base: Float32Array} | null = null;
   private interactionCache = new Map<number, Promise<FrameInteraction[]>>();
   private pharmacophore: PharmacophoreLayer;
   private clouds: CloudLayer | null;
+  private measure: MeasureTool;
+  private compare: CompareModes;
   private wanted = -1;
   private shown = -1;
   private playing = false;
@@ -66,6 +78,8 @@ export class View3D {
     const step = (delta: number) => () => ctx.setFrame(Math.min(Math.max(ctx.frame + delta, 0), nFrames - 1));
     this.pharmacophore = new PharmacophoreLayer(ctx, () => this.stage);
     this.clouds = ctx.summary.clouds ? new CloudLayer(ctx, () => this.stage) : null;
+    this.measure = new MeasureTool(ctx);
+    this.compare = new CompareModes(ctx, () => this.stage, this.ligandSele, residueSele);
 
     this.el = h('div', {class: 'oa-card oa-dock'},
       h('div', {class: 'oa-3d-toolbar'},
@@ -74,10 +88,13 @@ export class View3D {
         this.toggleButton('Contacts', () => this.showLines, (v) => { this.showLines = v; this.drawInteractions(); }),
         this.pharmacophore.el,
         this.clouds?.el ?? null,
+        this.compare.el, this.measure.el,
         h('button', {class: 'oa-btn oa-btn-sm', title: 'Center on ligand', onclick: () => this.center()}, icon('reset'), 'Center'),
         h('button', {class: 'oa-btn oa-btn-sm', title: 'Save the 3D view as a PNG image', onclick: () => this.snapshot()},
-          icon('download'), 'PNG')),
-      h('div', {class: 'oa-3d-stage'}, this.stageHost, this.caption, this.message),
+          icon('download'), 'PNG'),
+        h('button', {class: 'oa-btn oa-btn-sm', title: 'Save the structure of the shown frame (protein, ligand and bridging waters) as a PDB file',
+          onclick: () => void this.savePdb()}, icon('download'), 'PDB')),
+      h('div', {class: 'oa-3d-stage'}, this.stageHost, this.caption, this.compare.legend, this.message),
       nFrames > 1 ? h('div', {class: 'oa-3d-player'},
         h('button', {class: 'oa-btn oa-btn-sm oa-btn-icon', title: 'Previous frame', onclick: step(-1)}, icon('prev')),
         this.playBtn,
@@ -106,10 +123,13 @@ export class View3D {
       () => document.removeEventListener('keydown', onKey),
       () => this.pharmacophore.dispose(),
       () => this.clouds?.dispose(),
+      () => this.measure.dispose(),
+      () => this.compare.dispose(),
       ctx.on('frame', (f) => this.showFrame(f)),
       ctx.on('features', () => { this.updateResidues(true); this.drawInteractions(); }),
       ctx.on('modes', () => { this.updateResidues(false); this.drawInteractions(); }),
       ctx.on('hidden', () => { this.updateResidues(false); this.drawInteractions(); }),
+      ctx.on('ligandColors', (colors) => { this.ligandColors = colors; this.colorLigand(); }),
       ctx.on('hoverFeatures', (ids) => this.drawInteractions(ids)),
     );
   }
@@ -137,8 +157,9 @@ export class View3D {
       this.comp = comp;
       this.cartoonRep = comp.addRepresentation('cartoon', {sele: 'protein or nucleic', color: '#b4bdf5',
         opacity: CARTOON_OPACITY});
-      comp.addRepresentation('licorice', {sele: `${this.ligandSele} and not hydrogen`, colorScheme: 'element',
+      this.ligandRep = comp.addRepresentation('licorice', {sele: `${this.ligandSele} and not hydrogen`, colorScheme: 'element',
         colorValue: '#f97316', multipleBond: 'symmetric', radiusSize: 0.22});
+      this.colorLigand();
       this.siteRep = comp.addRepresentation('licorice', {sele: 'none', colorScheme: 'element',
         colorValue: '#cbd5e1', radiusSize: 0.12, opacity: 0.85});
       this.focusRep = comp.addRepresentation('licorice', {sele: 'none', colorScheme: 'element',
@@ -147,6 +168,8 @@ export class View3D {
         showBackground: true, backgroundColor: '#ffffff', backgroundOpacity: 0.75, zOffset: 2, radiusSize: 1.1});
       this.waterRep = comp.addRepresentation('ball+stick', {sele: 'water and not hydrogen', color: '#38bdf8',
         radiusSize: 0.18, visible: this.showWaters});
+      this.measure.attach(this.stage, comp);
+      void this.setupStream(comp);
       this.message.remove();
       this.updateResidues(false);
       this.center(0);
@@ -167,6 +190,28 @@ export class View3D {
     } catch (e) {
       toast(`Could not save the image: ${(e as Error).message}`, 'error');
     }
+  }
+
+  /** The loaded structure with the coordinates of the frame on screen, as a PDB file. */
+  async savePdb(): Promise<void> {
+    if (!this.comp) return;
+    const frame = this.shown >= 0 ? this.shown : this.ctx.frame;
+    const structure = this.ctx.summary.structure!;
+    if (structure.traj && this.stream) {
+      try {
+        // Streamed frames update only the drawn atoms; the file gets every atom of the frame.
+        this.comp.structure.updatePosition(await api.coords(this.ctx.root, structure.pdb, structure.traj, frame));
+        this.comp.updateRepresentations({position: true});
+      } catch (e) {
+        toast((e as Error).message, 'error');
+        return;
+      }
+    }
+    const source = structure.traj ? `${structure.pdb}, frame ${frame} of ${structure.traj}` : structure.pdb;
+    const text = new NGL.PdbWriter(this.comp.structure, {renumberSerial: false,
+      remarks: [`${this.ctx.summary.name}: ${source}`, 'Written by openmmdl analysis-gui']}).getData();
+    const name = structure.traj ? `${this.ctx.summary.name}_frame${frame}` : this.ctx.summary.name;
+    download(new Blob([text], {type: 'chemical/x-pdb'}), `${safeName(name)}.pdb`);
   }
 
   center(duration = 600): void {
@@ -232,9 +277,35 @@ export class View3D {
     this.caption.textContent = parts.join(' · ');
   }
 
+  /** Switch to fetching only the atoms the view draws, in batches of consecutive frames. Side chains
+   * far from the ligand are drawn nowhere, so they can keep their topology coordinates. */
+  private async setupStream(comp: NGL.StructureComponent): Promise<void> {
+    const ref = this.ctx.trajectory;
+    if (!ref) return;
+    try {
+      const atoms = await api.streamAtoms(ref);
+      const base = new Float32Array(comp.structure.atomCount * 3);
+      comp.structure.eachAtom((a) => base.set([a.x, a.y, a.z], 3 * a.index));
+      this.stream = {atoms, base};
+    } catch {
+      // Whole frames keep working.
+    }
+  }
+
   private coords(frame: number): Promise<Float32Array> {
     const structure = this.ctx.summary.structure!;
-    return cached(this.frameCache, frame, () => api.coords(this.ctx.root, structure.pdb, structure.traj!, frame));
+    const full = () => api.coords(this.ctx.root, structure.pdb, structure.traj!, frame);
+    const stream = this.stream;
+    if (!stream) return cached(this.frameCache, frame, full);
+    return cached(this.frameCache, frame, async () => {
+      const first = Math.floor(frame / BATCH) * BATCH;
+      const batch = await cached(this.batches, first, () => api.coordsBatch(this.ctx.trajectory!, first, BATCH));
+      const offset = (frame - first) * stream.atoms.length * 3;
+      if (offset + stream.atoms.length * 3 > batch.length) return full();
+      const coords = stream.base.slice();
+      stream.atoms.forEach((atom, k) => coords.set(batch.subarray(offset + 3 * k, offset + 3 * k + 3), 3 * atom));
+      return coords;
+    });
   }
 
   private frameRows(frame: number): Promise<FrameInteraction[]> {
@@ -310,6 +381,20 @@ export class View3D {
     const q = nextChange(this.ctx.modes.labels, p, dir, range.start, range.end);
     if (q >= 0) this.ctx.setFrame(frames[q]);
     else toast(dir > 0 ? 'No later binding-mode change in the frame range' : 'No earlier binding-mode change in the frame range');
+  }
+
+  /** Ligand atoms in the colours another panel asked for (keyed by structure atom index), else by element. */
+  private colorLigand(): void {
+    if (!this.ligandRep) return;
+    if (this.ligandScheme) NGL.ColormakerRegistry.removeScheme(this.ligandScheme);
+    this.ligandScheme = null;
+    if (this.ligandColors) {
+      const colors = new Map([...this.ligandColors].map(([i, c]) => [i, parseInt(c.slice(1), 16)]));
+      this.ligandScheme = NGL.ColormakerRegistry.addScheme(function (this: unknown) {
+        (this as {atomColor: (atom: {index: number}) => number}).atomColor = (atom) => colors.get(atom.index) ?? 0x94a3b8;
+      });
+    }
+    this.ligandRep.setParameters({colorScheme: this.ligandScheme ?? 'element'});
   }
 
   togglePlay(): void {

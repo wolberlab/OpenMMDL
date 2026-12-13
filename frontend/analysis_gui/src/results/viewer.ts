@@ -1,6 +1,7 @@
 import {api, SchemaData, Summary} from '../core/api';
 import {clear, h, icon, toast} from '../core/dom';
 import {ResultsContext} from './context';
+import {DynamicsPanel} from './dynamics/dynamics';
 import {FilesPanel} from './files';
 import {FilterBar} from './filters';
 import {InteractionsPanel} from './interactions/interactions';
@@ -24,6 +25,7 @@ const TABS: {id: string; label: string}[] = [
   {id: 'modes', label: 'Binding modes'},
   {id: 'markov', label: 'Markov chain'},
   {id: 'rmsd', label: 'RMSD'},
+  {id: 'dynamics', label: 'Dynamics'},
   {id: 'waters', label: 'Waters'},
   {id: 'files', label: 'Files'},
 ];
@@ -133,6 +135,7 @@ export class ResultsViewer {
     case 'modes': panel = new ModesPanel(ctx); break;
     case 'markov': panel = new MarkovPanel(ctx); break;
     case 'rmsd': panel = new RmsdPanel(ctx); break;
+    case 'dynamics': panel = new DynamicsPanel(ctx); break;
     case 'waters': panel = new WatersPanel(ctx, (path) => this.view3d?.showExtra(path)); break;
     default: panel = new FilesPanel(ctx);
     }

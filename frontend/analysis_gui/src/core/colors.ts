@@ -35,6 +35,15 @@ export function rgb(hex: string, max = 255): [number, number, number] {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => (c * max) / 255) as [number, number, number];
 }
 
+const HEAT = ['#22c55e', '#facc15', '#f97316', '#dc2626'];
+
+/** Scale for magnitudes such as RMSF: green (0) through yellow and orange to red (1). */
+export function heat(t: number): string {
+  const v = Math.min(1, Math.max(0, t)) * (HEAT.length - 1);
+  const i = Math.min(Math.floor(v), HEAT.length - 2);
+  return mix(HEAT[i], HEAT[i + 1], v - i);
+}
+
 /** The colour a share t of the way from hex to target. */
 export function mix(hex: string, target: string, t: number): string {
   const a = rgb(hex);

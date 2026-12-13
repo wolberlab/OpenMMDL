@@ -1,4 +1,4 @@
-import {Feature, SchemaData, Summary} from '../core/api';
+import {Feature, SchemaData, Summary, TrajectoryRef} from '../core/api';
 import {typeInfo} from '../core/colors';
 import {BindingMode, decodeRuns, deriveModes, markov, MarkovResult, ModeInput, ModeResult} from '../compute/derive';
 
@@ -8,6 +8,11 @@ export interface FeatureView extends Feature {
   sublabel: string;
 }
 
+/** Two atoms give a distance, three an angle, four a dihedral. */
+export interface Measurement {id: number; atoms: number[]; label: string}
+
+export interface ModePair {a: BindingMode; b: BindingMode}
+
 type Events = {
   frame: number;
   features: Set<string>;
@@ -16,6 +21,10 @@ type Events = {
   modes: ModeResult;
   markov: MarkovResult;
   hoverFeatures: string[];
+  /** Colour per structure atom index for the 3D ligand, or null for element colours. */
+  ligandColors: Map<number, string> | null;
+  measurements: Measurement[];
+  compare: ModePair | null;
   /** The frame range or the minimal occupancy changed. */
   filter: null;
   /** Frame under the mouse in any time chart, or null. */
@@ -61,6 +70,10 @@ export class ResultsContext {
   openTab: ((tab: string) => void) | null = null;
   /** Trajectory frames between consecutive analysed frames (the median step). */
   readonly stride: number;
+  /** Atom pairs picked in 3D whose distance is followed over the trajectory. */
+  measurements: Measurement[] = [];
+  compare: ModePair | null = null;
+  private measured = 0;
   private counts = new Map<string, number>();
   private listeners = new Map<keyof Events, Set<Listener<unknown>>>();
 
@@ -142,9 +155,34 @@ export class ResultsContext {
   private rederive(): void {
     const previous = this.selectedMode;
     [this.modes, this.markov] = this.derive();
+    // Mode numbers change with the derivation, so a compared pair no longer exists.
+    if (this.compare) this.setCompare(null);
     this.emit('modes', this.modes);
     this.emit('markov', this.markov);
     if (previous) this.selectMode(this.modeAt(this.frames[previous.representative]), false);
+  }
+
+  /** The trajectory the 3D view plays, for requests that read it; null without one. */
+  get trajectory(): TrajectoryRef | null {
+    const structure = this.summary.structure;
+    if (!structure?.traj) return null;
+    return {root: this.root, pdb: structure.pdb, traj: structure.traj, ligand: this.summary.ligand, peptide: this.summary.peptide};
+  }
+
+  /** Two binding modes shown together (3D overlay, comparison in Binding modes), or null. */
+  setCompare(pair: ModePair | null): void {
+    this.compare = pair;
+    this.emit('compare', pair);
+  }
+
+  addMeasurement(atoms: number[], label: string): void {
+    this.measurements = [...this.measurements, {id: ++this.measured, atoms, label}];
+    this.emit('measurements', this.measurements);
+  }
+
+  removeMeasurement(id: number): void {
+    this.measurements = this.measurements.filter((m) => m.id !== id);
+    this.emit('measurements', this.measurements);
   }
 
   get root(): string {
@@ -199,6 +237,10 @@ export class ResultsContext {
 
   hoverFrame(frame: number | null): void {
     this.emit('hoverFrame', frame);
+  }
+
+  colorLigand(colors: Map<number, string> | null): void {
+    this.emit('ligandColors', colors);
   }
 
   hoverFeatures(ids: string[]): void {

@@ -158,6 +158,48 @@ export interface MethodsInfo {
   cutoffs: {name: string; description: string; relation: '≤' | '≥'; value: number; unit: string}[];
 }
 
+export interface DynamicsRequest {
+  root: string;
+  pdb: string;
+  traj: string;
+  ligand: string | null;
+  peptide: string | null;
+  /** Every analysed frame; properties come back for all of them. */
+  frames: number[];
+  /** Frames the RMSF covers: a frame range or a binding mode's frames. */
+  rmsfFrames: number[];
+}
+
+export type LigandProperty = 'sasa' | 'buried' | 'psa' | 'rgyr' | 'hbonds';
+
+export interface Dynamics {
+  frames: number[];
+  properties: Record<LigandProperty, number[]>;
+  /** Ligand centre per frame, fitted on the protein backbone, in the first analysed frame's coordinates. */
+  path: Vec3[];
+  /** Rotatable bonds as four heavy-atom serials, with the dihedral (degrees) in every frame. */
+  torsions: {atoms: number[]; angles: number[]}[];
+  /** Heavy ligand atoms: RMSF (Å) after fitting on the protein backbone and on the ligand itself. */
+  ligand: {index: number; serial: number; name: string; element: string; protein: number; ligand: number}[];
+  /** Cα RMSF (Å) after fitting on the protein backbone. */
+  residues: {chain: string; resnr: number; resname: string; rmsf: number}[];
+}
+
+/** The structure files and ligand a trajectory request reads. */
+export interface TrajectoryRef {
+  root: string;
+  pdb: string;
+  traj: string;
+  ligand: string | null;
+  peptide: string | null;
+}
+
+export interface InteractionDistances {
+  frames: number[];
+  /** Per interaction: the ligand–protein distance (Å) in every frame and PLIP's cutoff, if PLIP ran. */
+  distances: Record<string, {values: number[]; cutoff: number | null}>;
+}
+
 export interface LigandDepiction {
   svg: string;
   width: number;
@@ -231,6 +273,23 @@ export const api = {
   pharmacophore: (root: string, dir: string, frames: number[] | null) =>
     request<Pharmacophore>('/api/results/pharmacophore', post({root, dir, frames})),
   methods: (root: string) => request<MethodsInfo>(`/api/results/methods?${query({root})}`),
+  dynamics: (body: DynamicsRequest) => request<Dynamics>('/api/results/dynamics', post(body)),
+  distances: (ref: TrajectoryRef, dir: string, features: string[], frames: number[]) =>
+    request<InteractionDistances>('/api/results/distances', post({...ref, dir, features, frames})),
+  /** Per atom set: distance (2 atoms, Å), angle (3) or dihedral (4, degrees) in every frame. */
+  measure: (ref: TrajectoryRef, sets: number[][], frames: number[]) =>
+    request<{frames: number[]; values: number[][]}>('/api/results/measure', post({...ref, sets, frames})),
+  poseRmsd: (ref: TrajectoryRef, frameA: number, frameB: number) =>
+    request<{pocket: number; shape: number}>('/api/results/pose-rmsd', post({...ref, frameA, frameB})),
+  streamAtoms: (ref: TrajectoryRef) =>
+    request<number[]>(`/api/results/stream-atoms?${query({root: ref.root, pdb: ref.pdb, traj: ref.traj,
+      ligand: ref.ligand ?? '', peptide: ref.peptide ?? ''})}`),
+  async coordsBatch(ref: TrajectoryRef, start: number, count: number): Promise<Float32Array> {
+    const response = await fetch(`/api/results/coords-batch?${query({root: ref.root, pdb: ref.pdb, traj: ref.traj, start, count,
+      ligand: ref.ligand ?? '', peptide: ref.peptide ?? ''})}`);
+    if (!response.ok) throw new Error(`Could not load frames ${start}–${start + count - 1}`);
+    return new Float32Array(await response.arrayBuffer());
+  },
   ligand2d: (root: string, ligand: string) =>
     request<LigandDepiction>(`/api/results/ligand2d?${query({root, ligand})}`),
   async lignetwork(root: string, dir: string, ligand: string, features: string[]): Promise<string> {
@@ -247,8 +306,9 @@ export const api = {
     }
     return text;
   },
-  async coords(root: string, pdb: string, traj: string, frame: number): Promise<Float32Array> {
-    const response = await fetch(`/api/results/coords?${query({root, pdb, traj, frame})}`);
+  /** One frame's coordinates; with fitTo, moved so its protein backbone fits onto that frame's. */
+  async coords(root: string, pdb: string, traj: string, frame: number, fitTo?: number): Promise<Float32Array> {
+    const response = await fetch(`/api/results/coords?${query({root, pdb, traj, frame, ...(fitTo === undefined ? {} : {fitTo})})}`);
     if (!response.ok) throw new Error(`Could not load frame ${frame}`);
     return new Float32Array(await response.arrayBuffer());
   },

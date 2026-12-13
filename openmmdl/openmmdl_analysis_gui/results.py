@@ -851,10 +851,518 @@ def trajectory_length(root, pdb_rel, traj_rel):
     return len(_universe(Path(root), pdb_rel, traj_rel).trajectory)
 
 
-def frame_coordinates(root, pdb_rel, traj_rel, index):
-    """Coordinates of one frame as little-endian float32 xyz triples."""
+def frame_coordinates(root, pdb_rel, traj_rel, index, fit_to=None):
+    """Coordinates of one frame as little-endian float32 xyz triples; with fit_to, the whole frame
+    is moved so its protein backbone fits onto that frame's (to overlay two frames)."""
     universe = _universe(Path(root).resolve(), pdb_rel, traj_rel)
     with _lock:
+        if fit_to is not None:
+            backbone = universe.select_atoms("backbone or nucleicbackbone")
+            universe.trajectory[int(fit_to)]
+            reference = backbone.positions.copy()
         universe.trajectory[int(index)]
-        positions = universe.atoms.positions.astype("<f4")
-    return positions.tobytes()
+        positions = universe.atoms.positions.copy()
+        if fit_to is not None:
+            mobile = backbone.positions
+            centre, target = mobile.mean(axis=0), reference.mean(axis=0)
+            rotation = _rotation(mobile - centre, reference - target)
+            positions = (positions - centre) @ rotation.T + target
+    return positions.astype("<f4").tobytes()
+
+
+# --- ligand and protein dynamics -------------------------------------------------------------
+
+WATER_RESNAMES = "HOH WAT SOL TIP3 TIP4 TIP5 SPC T3P T4P"
+COVALENT_RADII = {"H": 0.31, "C": 0.76, "N": 0.71, "O": 0.66, "S": 1.05, "P": 1.07, "F": 0.57}
+COVALENT_RADII.update({"CL": 1.02, "BR": 1.2, "I": 1.39, "B": 0.84, "SE": 1.2})
+# Neighbours further than this from every ligand atom cannot cover its solvent-accessible surface.
+SASA_NEIGHBOUR_CUTOFF = 8.0
+# Intramolecular H-bond criteria of MDAnalysis HydrogenBondAnalysis.
+HBOND_DA_MAX = 3.0
+HBOND_ANGLE_MIN = 150.0
+_dynamics_cache = OrderedDict()
+
+
+def _element(atom):
+    element = (getattr(atom, "element", "") or "").strip().upper()
+    if element:
+        return element
+    letters = "".join(c for c in atom.name if c.isalpha()).upper()
+    return letters[:2] if letters[:2] in ("CL", "BR") else letters[:1]
+
+
+def _ligand_graph(elements, positions):
+    """Covalent bonds guessed from distances, and the number of bonds between every atom pair."""
+    import numpy as np
+
+    n = len(elements)
+    radii = np.array([COVALENT_RADII.get(e, 0.8) for e in elements])
+    distance = np.linalg.norm(positions[:, None] - positions[None], axis=2)
+    bonded = (distance < radii[:, None] + radii[None] + 0.4) & ~np.eye(n, dtype=bool)
+    hops = np.full((n, n), n + 1)
+    for source in range(n):
+        hops[source, source] = 0
+        frontier = [source]
+        while frontier:
+            step = []
+            for atom in frontier:
+                for other in np.flatnonzero(bonded[atom]):
+                    if hops[source, other] > hops[source, atom] + 1:
+                        hops[source, other] = hops[source, atom] + 1
+                        step.append(other)
+            frontier = step
+    return bonded, hops
+
+
+def _hbond_triples(elements, bonded, hops):
+    """(donor, hydrogen, acceptor) inside the ligand, donor and acceptor at least three bonds apart."""
+    polar = [i for i, e in enumerate(elements) if e in ("N", "O")]
+    return [
+        (donor, hydrogen, acceptor)
+        for donor in polar
+        for hydrogen in bonded[donor].nonzero()[0]
+        if elements[hydrogen] == "H"
+        for acceptor in polar
+        if acceptor != donor and hops[donor, acceptor] >= 3
+    ]
+
+
+def _count_hbonds(triples, positions):
+    import numpy as np
+
+    if not triples:
+        return 0
+    donor, hydrogen, acceptor = (positions[list(t)] for t in zip(*triples))
+    to_donor, to_acceptor = donor - hydrogen, acceptor - hydrogen
+    cosine = (to_donor * to_acceptor).sum(1) / (
+        np.linalg.norm(to_donor, axis=1) * np.linalg.norm(to_acceptor, axis=1)
+    )
+    angle = np.degrees(np.arccos(np.clip(cosine, -1, 1)))
+    distance = np.linalg.norm(donor - acceptor, axis=1)
+    return int(((distance <= HBOND_DA_MAX) & (angle >= HBOND_ANGLE_MIN)).sum())
+
+
+def _rotation(mobile, reference):
+    """Rotation that fits centred mobile coordinates onto the centred reference."""
+    from MDAnalysis.analysis.align import rotation_matrix
+
+    return rotation_matrix(mobile.astype("f8"), reference.astype("f8"))[0]
+
+
+def _rmsf(positions):
+    import numpy as np
+
+    return np.sqrt(((positions - positions.mean(axis=0)) ** 2).sum(axis=2).mean(axis=0))
+
+
+def _trajectory_pass(pdb, traj, ligand, peptide, frames):
+    """Per analysed frame: ligand and Cα coordinates fitted on the protein backbone, raw ligand
+    coordinates, and the ligand's surfaces, radius of gyration and intramolecular H-bonds."""
+    import MDAnalysis as mda
+    import mdtraj as md
+    import numpy as np
+
+    # A private universe, so the pass does not hold the lock the 3D view's frame requests need.
+    universe = mda.Universe(str(pdb), str(traj))
+    selection = f"chainID {peptide}" if peptide else f"resname {ligand}"
+    found = universe.select_atoms(selection)
+    if not len(found):
+        raise ValueError(f"No atoms match '{selection}' in {pdb.name}")
+    lig = found if peptide else found.residues[0].atoms
+    # Selected from the universe: on a group, select_atoms would also restrict "group lig" to it.
+    near_ligand = f"not group lig and not resname {WATER_RESNAMES} and around {SASA_NEIGHBOUR_CUTOFF} group lig"
+    fit = universe.select_atoms("(backbone or nucleicbackbone) and not group lig", lig=lig)
+    calpha = universe.select_atoms("protein and name CA and not group lig", lig=lig)
+    frames = [f for f in frames if 0 <= f < len(universe.trajectory)]
+    if not frames:
+        raise ValueError("None of the analysed frames is in the trajectory")
+
+    elements = [_element(a) for a in lig]
+    lig_fitted, lig_raw, ca_fitted, rgyr, hbonds = [], [], [], [], []
+    neighbours = set()
+    reference = triples = None
+    for frame in frames:
+        universe.trajectory[frame]
+        centre = fit.positions.mean(axis=0)
+        if reference is None:
+            reference = fit.positions - centre
+            origin = centre
+            bonded, hops = _ligand_graph(elements, lig.positions)
+            triples = _hbond_triples(elements, bonded, hops)
+        rotation = _rotation(fit.positions - centre, reference)
+        lig_fitted.append((lig.positions - centre) @ rotation.T)
+        ca_fitted.append((calpha.positions - centre) @ rotation.T)
+        lig_raw.append(lig.positions.copy())
+        rgyr.append(float(lig.radius_of_gyration()))
+        hbonds.append(_count_hbonds(triples, lig.positions))
+        near = universe.select_atoms(near_ligand, lig=lig)
+        neighbours.update(near.indices.tolist())
+
+    subset = np.array(sorted(set(lig.indices.tolist()) | neighbours))
+    ligand_in_subset = np.searchsorted(subset, lig.indices)
+    xyz = np.empty((len(frames), len(subset), 3), dtype="f4")
+    for k, frame in enumerate(frames):
+        universe.trajectory[frame]
+        xyz[k] = universe.atoms.positions[subset] / 10.0
+    complex_traj = md.Trajectory(xyz, md.load_topology(str(pdb)).subset(subset))
+    in_complex = md.shrake_rupley(complex_traj, mode="atom")[:, ligand_in_subset].sum(axis=1) * 100
+    alone_atoms = md.shrake_rupley(complex_traj.atom_slice(ligand_in_subset), mode="atom") * 100
+    alone = alone_atoms.sum(axis=1)
+    polar_h = [
+        i
+        for i, e in enumerate(elements)
+        if e == "H" and any(elements[j] in ("N", "O") for j in bonded[i].nonzero()[0])
+    ]
+    polar = [i for i, e in enumerate(elements) if e in ("N", "O")] + polar_h
+    return {
+        "frames": frames,
+        "lig": lig,
+        "elements": elements,
+        "calpha": calpha,
+        "lig_fitted": np.array(lig_fitted),
+        "origin": origin,
+        "lig_raw": np.array(lig_raw),
+        "ca_fitted": np.array(ca_fitted),
+        "properties": {
+            "sasa": in_complex,
+            "buried": 100 * (1 - in_complex / np.maximum(alone, 1e-6)),
+            "psa": alone_atoms[:, polar].sum(axis=1),
+            "rgyr": np.array(rgyr),
+            "hbonds": np.array(hbonds, dtype=float),
+        },
+    }
+
+
+def _dynamics_data(root, pdb_rel, traj_rel, ligand, peptide, frames):
+    pdb, traj = root / pdb_rel, root / traj_rel
+    frames = [int(f) for f in frames]
+    key = (
+        str(pdb),
+        str(traj),
+        pdb.stat().st_mtime,
+        traj.stat().st_mtime,
+        ligand,
+        peptide,
+        tuple(frames),
+    )
+    return _cached(
+        _dynamics_cache, key, lambda: _trajectory_pass(pdb, traj, ligand, peptide, frames), size=2
+    )
+
+
+def dynamics(root, pdb_rel, traj_rel, ligand, peptide, frames, rmsf_frames=None):
+    """Ligand properties of every analysed frame, and ligand and Cα RMSF over rmsf_frames (a
+    frame range or a binding mode's frames; all analysed frames when None)."""
+    import numpy as np
+
+    root = Path(root).resolve()
+    data = _dynamics_data(root, pdb_rel, traj_rel, ligand, peptide, frames)
+    position = {frame: i for i, frame in enumerate(data["frames"])}
+    wanted = data["frames"] if rmsf_frames is None else rmsf_frames
+    window = [position[int(f)] for f in wanted if int(f) in position]
+    if not window:
+        raise ValueError("None of the chosen frames is in the trajectory")
+    lig_fitted = data["lig_fitted"][window]
+    raw = data["lig_raw"][window]
+    centred = raw - raw.mean(axis=1, keepdims=True)
+    # Fit on the ligand itself: onto its first frame, then once more onto the mean structure.
+    self_fitted = np.array([p @ _rotation(p, centred[0]).T for p in centred])
+    mean = self_fitted.mean(axis=0)
+    self_fitted = np.array([p @ _rotation(p, mean).T for p in centred])
+    on_protein, on_ligand = _rmsf(lig_fitted), _rmsf(self_fitted)
+    ca_rmsf = _rmsf(data["ca_fitted"][window]) if len(data["calpha"]) else []
+    return {
+        "frames": data["frames"],
+        "properties": {name: np.round(v, 2).tolist() for name, v in data["properties"].items()},
+        "path": _ligand_path(data),
+        "torsions": _torsions(root, ligand, peptide, data),
+        "ligand": [
+            {
+                "index": int(atom.index),
+                "serial": int(atom.id),
+                "name": atom.name,
+                "element": element,
+                "protein": round(float(on_protein[i]), 3),
+                "ligand": round(float(on_ligand[i]), 3),
+            }
+            for i, (atom, element) in enumerate(zip(data["lig"], data["elements"]))
+            if element != "H"
+        ],
+        "residues": [
+            {
+                "chain": atom.chainID if hasattr(atom, "chainID") else "",
+                "resnr": int(atom.resid),
+                "resname": atom.resname,
+                "rmsf": round(float(value), 3),
+            }
+            for atom, value in zip(data["calpha"], ca_rmsf)
+        ],
+    }
+
+
+def _ligand_path(data):
+    """Centre of the ligand's heavy atoms in every analysed frame, fitted on the protein backbone
+    and placed in the coordinates of the first analysed frame (for the pocket-exit distance)."""
+    import numpy as np
+
+    heavy = [i for i, e in enumerate(data["elements"]) if e != "H"]
+    centres = data["lig_fitted"][:, heavy].mean(axis=1) + data["origin"]
+    return np.round(centres, 2).tolist()
+
+
+def _dihedrals(p0, p1, p2, p3):
+    """Dihedral angles in degrees (-180 to 180) for arrays of four points."""
+    import numpy as np
+
+    b0, b1, b2 = p0 - p1, p2 - p1, p3 - p2
+    b1 = b1 / np.linalg.norm(b1, axis=-1, keepdims=True)
+    v = b0 - (b0 * b1).sum(-1, keepdims=True) * b1
+    w = b2 - (b2 * b1).sum(-1, keepdims=True) * b1
+    x = (v * w).sum(-1)
+    y = (np.cross(b1, v) * w).sum(-1)
+    return np.degrees(np.arctan2(y, x))
+
+
+def _torsions(root, ligand, peptide, data):
+    """Every rotatable bond of a small-molecule ligand, as four heavy-atom serials and its dihedral in
+    every analysed frame."""
+    import numpy as np
+    from rdkit import Chem
+    from rdkit.Chem import Lipinski
+
+    if peptide or not (Path(root) / "complex.pdb").is_file():
+        return []
+    try:
+        mol = _ligand_mol(Path(root), ligand)
+    except Exception:
+        return []
+    heavy = Chem.RWMol(mol)
+    for atom in sorted(heavy.GetAtoms(), key=lambda a: -a.GetIdx()):
+        if atom.GetAtomicNum() == 1:
+            heavy.RemoveAtom(atom.GetIdx())
+    mol = heavy.GetMol()
+    mol.UpdatePropertyCache(strict=False)
+    Chem.FastFindRings(mol)
+    index = {int(atom.id): i for i, atom in enumerate(data["lig"])}
+    torsions = []
+    for b, c in mol.GetSubstructMatches(Lipinski.RotatableBondSmarts):
+        a = min(n.GetIdx() for n in mol.GetAtomWithIdx(b).GetNeighbors() if n.GetIdx() != c)
+        d = min(n.GetIdx() for n in mol.GetAtomWithIdx(c).GetNeighbors() if n.GetIdx() != b)
+        serials = [mol.GetAtomWithIdx(i).GetIntProp("_serial") for i in (a, b, c, d)]
+        if not all(s in index for s in serials):
+            continue
+        points = [data["lig_raw"][:, index[s]] for s in serials]
+        torsions.append({"atoms": serials, "angles": np.round(_dihedrals(*points), 1).tolist()})
+    return torsions
+
+
+# PLIP cutoff of the distance each interaction kind is detected by.
+DISTANCE_CUTOFFS = {
+    "hydrophobic": "HYDROPH_DIST_MAX",
+    "acceptor": "HBOND_DIST_MAX",
+    "donor": "HBOND_DIST_MAX",
+    "pistacking": "PISTACK_DIST_MAX",
+    "pication": "PICATION_DIST_MAX",
+    "saltbridge_ni": "SALTBRIDGE_DIST_MAX",
+    "saltbridge_pi": "SALTBRIDGE_DIST_MAX",
+    "halogen": "HALOGEN_DIST_MAX",
+}
+# The protein point of an interaction is the atom at PROTCOO, or the centre of the residue atoms
+# around it (rings, charged groups); further than this from PROTCOO an atom is not part of it.
+GROUP_RADIUS = 1.7
+
+
+def _points_at(atoms, xyz):
+    """Indices of the atom at xyz, or of the atoms whose centre it is."""
+    import numpy as np
+
+    if xyz is None or not len(atoms):
+        return []
+    distance = np.linalg.norm(atoms.positions - np.array(xyz), axis=1)
+    if distance.min() < 0.25:
+        return [int(atoms[int(distance.argmin())].index)]
+    group = atoms[distance < GROUP_RADIUS]
+    if len(group) and np.linalg.norm(group.positions.mean(axis=0) - np.array(xyz)) < 0.5:
+        return [int(i) for i in group.indices]
+    return []
+
+
+def interaction_distances(root, schema_dir, pdb_rel, traj_rel, feature_ids, frames):
+    """For each interaction, the distance between its ligand and protein points in every analysed
+    frame (present or not), with the detection cutoff where PLIP found it."""
+    import MDAnalysis as mda
+    import numpy as np
+
+    root = Path(root).resolve()
+    df, _, kinds = _frames_df(root, schema_dir)
+    universe = mda.Universe(str(root / pdb_rel), str(root / traj_rel))
+    by_serial = {int(serial): i for i, serial in enumerate(universe.atoms.ids)}
+    n = len(universe.trajectory)
+    groups = {}
+    for feature in feature_ids:
+        kind = kinds.get(feature)
+        if kind not in DISTANCE_CUTOFFS:
+            continue
+        rows = df.loc[df[feature] == 1]
+        rows = rows[rows["FRAME"] < n]
+        if rows.empty:
+            continue
+        row = rows.iloc[0]
+        universe.trajectory[int(row["FRAME"])]
+        chain = str(row.get("RESCHAIN", ""))
+        residue = universe.select_atoms(
+            f"resid {int(row['RESNR'])} and resname {row['RESTYPE']}"
+            + (f" and chainID {chain}" if chain and chain != "nan" else "")
+        )
+        serials = parse_feature_name(feature, kind)["ligandAtoms"]
+        ligand = [by_serial[s] for s in serials if s in by_serial]
+        if not ligand:
+            ligand = _points_at(universe.atoms, parse_xyz(row["LIGCOO"]))
+        if kind == "hydrophobic":
+            # PLIP measures hydrophobic contacts between the closest pair of carbons; carbons bonded
+            # to N or O (CA, the carbonyl C) are not hydrophobic.
+            protein = [int(i) for i in residue.select_atoms("element C and not name C CA").indices]
+        else:
+            protein = _points_at(residue, parse_xyz(row["PROTCOO"]))
+        if protein and ligand:
+            groups[feature] = (ligand, protein, kind == "hydrophobic")
+    frames = [int(f) for f in frames if 0 <= int(f) < n]
+    distances = {feature: [] for feature in groups}
+    for frame in frames:
+        universe.trajectory[frame]
+        positions = universe.atoms.positions
+        for feature, (ligand, protein, closest) in groups.items():
+            if closest:
+                pairs = positions[ligand][:, None] - positions[protein][None]
+                gap = float(np.linalg.norm(pairs, axis=2).min())
+            else:
+                gap = float(np.linalg.norm(positions[ligand].mean(0) - positions[protein].mean(0)))
+            distances[feature].append(round(gap, 2))
+    cutoffs = {}
+    if ((_read_run_file(root) or {}).get("values") or {}).get(
+        "interaction_package", "plip"
+    ) == "plip":
+        from plip.basic import config
+
+        cutoffs = {f: getattr(config, DISTANCE_CUTOFFS[kinds[f]], None) for f in groups}
+    return {
+        "frames": frames,
+        "distances": {
+            feature: {"values": values, "cutoff": cutoffs.get(feature)}
+            for feature, values in distances.items()
+        },
+    }
+
+
+def atom_measures(root, pdb_rel, traj_rel, sets, frames):
+    """For each set of atom indices, its geometry in every given frame: the distance of two atoms
+    (Å), the angle of three at the middle one, or the dihedral of four (degrees)."""
+    import numpy as np
+
+    universe = _universe(Path(root).resolve(), pdb_rel, traj_rel)
+    sets = [[int(i) for i in atoms] for atoms in sets if 2 <= len(atoms) <= 4]
+    frames = [int(f) for f in frames if 0 <= int(f) < len(universe.trajectory)]
+    values = [[] for _ in sets]
+    with _lock:
+        for frame in frames:
+            universe.trajectory[frame]
+            positions = universe.atoms.positions.astype("f8")
+            for k, atoms in enumerate(sets):
+                p = positions[atoms]
+                if len(atoms) == 2:
+                    value = np.linalg.norm(p[0] - p[1])
+                elif len(atoms) == 3:
+                    u, v = p[0] - p[1], p[2] - p[1]
+                    cosine = u @ v / (np.linalg.norm(u) * np.linalg.norm(v))
+                    value = np.degrees(np.arccos(np.clip(cosine, -1, 1)))
+                else:
+                    value = _dihedrals(*(p[i][None] for i in range(4)))[0]
+                values[k].append(round(float(value), 2))
+    return {"frames": frames, "values": values}
+
+
+def pose_rmsd(root, pdb_rel, traj_rel, ligand, peptide, frame_a, frame_b):
+    """Ligand heavy-atom RMSD between two frames: with frame b fitted on frame a's protein backbone
+    (how far the pose moved in the pocket), and with the two ligands fitted onto each other (how
+    different their shapes are)."""
+    import numpy as np
+
+    universe = _universe(Path(root).resolve(), pdb_rel, traj_rel)
+    selection = f"chainID {peptide}" if peptide else f"resname {ligand}"
+    with _lock:
+        found = universe.select_atoms(selection)
+        if not len(found):
+            raise ValueError(f"No atoms match '{selection}'")
+        lig = found if peptide else found.residues[0].atoms
+        heavy = lig[np.array([_element(a) != "H" for a in lig])]
+        backbone = universe.select_atoms(
+            "(backbone or nucleicbackbone) and not group lig", lig=lig
+        )
+        universe.trajectory[int(frame_a)]
+        backbone_a, ligand_a = backbone.positions.astype("f8"), heavy.positions.astype("f8")
+        universe.trajectory[int(frame_b)]
+        backbone_b, ligand_b = backbone.positions.astype("f8"), heavy.positions.astype("f8")
+
+    def rmsd(a, b):
+        return float(np.sqrt(((a - b) ** 2).sum(axis=1).mean()))
+
+    centre_a, centre_b = backbone_a.mean(axis=0), backbone_b.mean(axis=0)
+    rotation = _rotation(backbone_b - centre_b, backbone_a - centre_a)
+    in_pocket = rmsd(ligand_a, (ligand_b - centre_b) @ rotation.T + centre_a)
+    a, b = ligand_a - ligand_a.mean(axis=0), ligand_b - ligand_b.mean(axis=0)
+    shape = rmsd(a, b @ _rotation(b, a).T)
+    return {"pocket": round(in_pocket, 2), "shape": round(shape, 2)}
+
+
+# Protein residues this close to the ligand in any sampled frame move with every frame in 3D.
+STREAM_POCKET = 10.0
+STREAM_SAMPLES = 50
+_stream_cache = OrderedDict()
+
+
+def stream_atoms(root, pdb_rel, traj_rel, ligand, peptide):
+    """Atoms whose coordinates the 3D view updates frame by frame: backbones (for the cartoon),
+    every non-polymer atom (ligand, cofactors, waters) and the residues near the ligand. Side
+    chains far from the ligand are drawn nowhere, so they keep the coordinates of the topology."""
+    import numpy as np
+
+    root = Path(root).resolve()
+    pdb, traj = root / pdb_rel, root / traj_rel
+    key = (str(pdb), str(traj), pdb.stat().st_mtime, traj.stat().st_mtime, ligand, peptide)
+
+    def build():
+        import MDAnalysis as mda
+
+        universe = mda.Universe(str(pdb), str(traj))
+        ligand_sel = f"chainID {peptide}" if peptide else f"resname {ligand}"
+        keep = set(
+            universe.select_atoms(
+                f"backbone or nucleicbackbone or name CA or not (protein or nucleic) or ({ligand_sel})"
+            ).indices.tolist()
+        )
+        n = len(universe.trajectory)
+        for frame in range(0, n, max(1, n // STREAM_SAMPLES)):
+            universe.trajectory[frame]
+            near = universe.select_atoms(
+                f"byres (protein and around {STREAM_POCKET} ({ligand_sel}))"
+            )
+            keep.update(near.indices.tolist())
+        return np.array(sorted(keep), dtype=np.int64)
+
+    return _cached(_stream_cache, key, build, size=2)
+
+
+def frame_batch(root, pdb_rel, traj_rel, start, count, ligand, peptide):
+    """Coordinates of the streamed atoms for count consecutive frames from start, as little-endian
+    float32 xyz triples, frame after frame."""
+    import numpy as np
+
+    subset = stream_atoms(root, pdb_rel, traj_rel, ligand, peptide)
+    universe = _universe(Path(root).resolve(), pdb_rel, traj_rel)
+    end = min(int(start) + int(count), len(universe.trajectory))
+    chunks = []
+    with _lock:
+        for frame in range(int(start), end):
+            universe.trajectory[frame]
+            chunks.append(universe.atoms.positions[subset].astype("<f4"))
+    return np.concatenate(chunks).tobytes() if chunks else b""

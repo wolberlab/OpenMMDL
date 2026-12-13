@@ -28,7 +28,7 @@ function featuresByAtom(features: FeatureView[]): Map<number, FeatureView[]> {
 }
 
 /** The depiction SVG with an empty halo layer behind the drawing. */
-function parseDepiction(data: LigandDepiction): {svg: SVGSVGElement; halos: SVGGElement} {
+export function parseDepiction(data: LigandDepiction): {svg: SVGSVGElement; halos: SVGGElement} {
   const holder = h('div');
   holder.innerHTML = data.svg;
   const svg = holder.querySelector('svg')!;
@@ -40,6 +40,24 @@ function parseDepiction(data: LigandDepiction): {svg: SVGSVGElement; halos: SVGG
   if (background?.nextSibling) svg.insertBefore(halos, background.nextSibling);
   else svg.prepend(halos);
   return {svg, halos};
+}
+
+/** The depiction atom within 18 drawing units of the pointer, if any. */
+export function nearestAtom(data: LigandDepiction, svg: SVGSVGElement, event: MouseEvent): Atom | null {
+  const rect = svg.getBoundingClientRect();
+  const scale = data.width / rect.width;
+  const x = (event.clientX - rect.left) * scale;
+  const y = (event.clientY - rect.top) * scale;
+  let best: Atom | null = null;
+  let bestDist = 18 * 18;
+  for (const atom of data.atoms) {
+    const d = (atom.x - x) ** 2 + (atom.y - y) ** 2;
+    if (d < bestDist) {
+      bestDist = d;
+      best = atom;
+    }
+  }
+  return best;
 }
 
 /** One coloured halo per interaction type on each interacting atom; switched-off ones as dashed rings. */
@@ -131,21 +149,7 @@ export class Ligand2D {
   }
 
   private atomAt(event: MouseEvent, svg: SVGSVGElement): Atom | null {
-    if (!this.data) return null;
-    const rect = svg.getBoundingClientRect();
-    const scale = this.data.width / rect.width;
-    const x = (event.clientX - rect.left) * scale;
-    const y = (event.clientY - rect.top) * scale;
-    let best: Atom | null = null;
-    let bestDist = 18 * 18;
-    for (const atom of this.data.atoms) {
-      const d = (atom.x - x) ** 2 + (atom.y - y) ** 2;
-      if (d < bestDist) {
-        bestDist = d;
-        best = atom;
-      }
-    }
-    return best;
+    return this.data ? nearestAtom(this.data, svg, event) : null;
   }
 
   private hover(event: MouseEvent, svg: SVGSVGElement): void {

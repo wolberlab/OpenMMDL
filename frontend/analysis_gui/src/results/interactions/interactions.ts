@@ -4,15 +4,16 @@ import {canvasToPng, download, downloadCsv, exportButtons, safeName} from '../..
 import {drawBarcode, frameAxis, positionAt} from '../charts/barcode';
 import {FeatureView, ResultsContext} from '../context';
 import {ContactsView} from './contacts-view';
+import {DistancesView} from './distances-view';
 import {LifetimesView} from './lifetimes-view';
 import {ResidueFractions} from './residue-fractions';
 import {SuperfeaturesView} from './superfeatures-view';
 
 type SortKey = 'occurrence' | 'residue' | 'type' | 'first';
-type View = 'timeline' | 'residues' | 'contacts' | 'superfeatures' | 'lifetimes';
+type View = 'timeline' | 'residues' | 'contacts' | 'superfeatures' | 'lifetimes' | 'distances';
 
 const VIEWS: [View, string][] = [['timeline', 'Timeline'], ['residues', 'Per residue'], ['contacts', 'Per frame'],
-  ['superfeatures', 'Superfeatures'], ['lifetimes', 'Lifetimes']];
+  ['superfeatures', 'Superfeatures'], ['lifetimes', 'Lifetimes'], ['distances', 'Distances']];
 
 interface Row {
   el: HTMLElement;
@@ -46,6 +47,7 @@ export class InteractionsPanel {
   private contacts: ContactsView | null = null;
   private superfeatures: SuperfeaturesView | null = null;
   private lives: LifetimesView | null = null;
+  private distances: DistancesView | null = null;
   private disposers: (() => void)[] = [];
   private resize = new ResizeObserver(() => this.redraw());
 
@@ -87,6 +89,7 @@ export class InteractionsPanel {
       this.contacts = new ContactsView(ctx, () => this.visible());
       this.superfeatures = new SuperfeaturesView(ctx, () => this.visible());
       this.lives = new LifetimesView(ctx, () => this.visible());
+      this.distances = new DistancesView(ctx, () => this.visible());
       viewSeg = h('div', {class: 'oa-seg'}, ...VIEWS.map(([id, label]) => h('button', {class: id === this.view ? 'active' : '',
         onclick: (e: MouseEvent) => {
           this.view = id;
@@ -109,12 +112,13 @@ export class InteractionsPanel {
             passingBox, 'Above mode threshold'),
           this.timelineTools)),
       chips.childElementCount > 1 ? h('div', {style: {marginBottom: '10px'}}, chips) : null,
-      this.timeline, this.residues?.el ?? null, this.contacts?.el ?? null, this.superfeatures?.el ?? null, this.lives?.el ?? null);
+      this.timeline, this.residues?.el ?? null, this.contacts?.el ?? null, this.superfeatures?.el ?? null, this.lives?.el ?? null,
+      this.distances?.el ?? null);
 
     this.resize.observe(this.list);
     this.disposers.push(
       ctx.on('frame', () => this.redraw()),
-      ctx.on('features', () => { this.markSelected(); if (this.view === 'lifetimes') this.render(); }),
+      ctx.on('features', () => { this.markSelected(); if (this.view === 'lifetimes' || this.view === 'distances') this.render(); }),
       ctx.on('modes', () => { if (this.onlyPassing) this.render(); }),
       ctx.on('filter', () => this.render()),
     );
@@ -139,12 +143,13 @@ export class InteractionsPanel {
   render(): void {
     this.timeline.style.display = this.view === 'timeline' ? '' : 'none';
     this.timelineTools.style.display = this.view === 'timeline' ? '' : 'none';
-    const views = {residues: this.residues, contacts: this.contacts, superfeatures: this.superfeatures, lifetimes: this.lives};
+    const views = {residues: this.residues, contacts: this.contacts, superfeatures: this.superfeatures, lifetimes: this.lives,
+      distances: this.distances};
     for (const [id, view] of Object.entries(views)) if (view) view.el.style.display = this.view === id ? '' : 'none';
     const total = this.ctx.features.filter((f) => !this.filterType || this.filterType(f.type)).length;
     if (this.view !== 'timeline') {
       this.countLabel.textContent = `${this.visible().length} of ${total} interactions`;
-      views[this.view]!.render();
+      void views[this.view]!.render();
       return;
     }
     clear(this.list);
@@ -251,6 +256,7 @@ export class InteractionsPanel {
 
   dispose(): void {
     this.contacts?.dispose();
+    this.distances?.dispose();
     this.resize.disconnect();
     this.disposers.forEach((d) => d());
   }

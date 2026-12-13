@@ -426,3 +426,211 @@ def test_api_run_refuses_invalid_requests(client):
     reply = client.post("/api/runs", json={"values": {}, "outputDir": ""})
     assert reply.status_code == 400
     assert "topology" in reply.get_json()["errors"]
+
+
+def test_intramolecular_hbonds_need_geometry_and_three_bonds():
+    import numpy as np
+
+    # O1-H ... C-C-O2: donor and acceptor three bonds apart.
+    elements = ["O", "H", "C", "C", "O"]
+    chain = np.array([[0, 0, 0], [0.97, 0, 0], [-1.4, 0, 0], [-2.8, 0, 0], [-4.2, 0, 0]], float)
+    bonded, hops = results._ligand_graph(elements, chain)
+    assert results._hbond_triples(elements, bonded, hops) == [(0, 1, 4)]
+    short = np.array([[0, 0, 0], [0.97, 0, 0], [-1.4, 0, 0], [-2.8, 0, 0]], float)
+    bonded, hops = results._ligand_graph(["O", "H", "C", "O"], short)
+    assert results._hbond_triples(["O", "H", "C", "O"], bonded, hops) == []
+
+    triples = [(0, 1, 2)]
+    linear = np.array([[0, 0, 0], [1, 0, 0], [2.8, 0, 0]], float)
+    assert results._count_hbonds(triples, linear) == 1
+    too_far = np.array([[0, 0, 0], [1, 0, 0], [3.3, 0, 0]], float)
+    assert results._count_hbonds(triples, too_far) == 0
+    bent = np.array([[0, 0, 0], [1, 0, 0], [1, 1.9, 0]], float)
+    assert results._count_hbonds(triples, bent) == 0
+
+
+def test_dynamics_of_the_test_trajectory():
+    pytest.importorskip("mdtraj")
+    frames = list(range(0, 51, 5))
+    args = (DATA_IN, "interacting_waters.pdb", "interacting_waters.dcd", "UNK", None, frames)
+    data = results.dynamics(*args)
+    assert data["frames"] == frames
+    properties = data["properties"]
+    assert set(properties) == {"sasa", "buried", "psa", "rgyr", "hbonds"}
+    assert all(len(values) == len(frames) for values in properties.values())
+    assert all(0 < b < 100 for b in properties["buried"])
+    assert all(p > 0 for p in properties["psa"])
+    assert all(r > 1 for r in properties["rgyr"])
+    atoms = data["ligand"]
+    assert atoms and all(a["element"] != "H" for a in atoms)
+    # Fitting on the ligand removes its rigid-body motion, so the summed squared RMSF cannot grow.
+    assert sum(a["ligand"] ** 2 for a in atoms) <= sum(a["protein"] ** 2 for a in atoms) + 1e-6
+    assert data["residues"] and all(r["rmsf"] >= 0 for r in data["residues"])
+    window = results.dynamics(*args, rmsf_frames=[0, 5, 10, 15])
+    assert window["properties"] == properties
+    assert [a["protein"] for a in window["ligand"]] != [a["protein"] for a in atoms]
+
+
+def test_api_dynamics(client):
+    pytest.importorskip("mdtraj")
+    body = {
+        "root": str(DATA_IN),
+        "pdb": "interacting_waters.pdb",
+        "traj": "interacting_waters.dcd",
+        "ligand": "UNK",
+        "frames": [0, 10, 20],
+        "rmsfFrames": [10, 20],
+    }
+    response = client.post("/api/results/dynamics", json=body)
+    assert response.status_code == 200
+    assert len(response.get_json()["properties"]["sasa"]) == 3
+    assert client.post("/api/results/dynamics", json={**body, "ligand": "XXX"}).status_code == 400
+    assert (
+        client.post("/api/results/dynamics", json={**body, "rmsfFrames": [7]}).status_code == 400
+    )
+    assert (
+        client.post("/api/results/dynamics", json={**body, "pdb": "../../setup.py"}).status_code
+        == 403
+    )
+
+
+def test_dihedrals_of_known_geometry():
+    import numpy as np
+
+    p0, p1, p2 = np.array([[1.0, 0, 0]]), np.array([[0.0, 0, 0]]), np.array([[0.0, 1, 0]])
+    for angle in (60, 180, -60):
+        rad = np.radians(angle)
+        p3 = np.array([[np.cos(rad), 1, -np.sin(rad)]])
+        assert abs(results._dihedrals(p0, p1, p2, p3)[0] - angle) < 1e-6 or abs(angle) == 180
+
+
+def test_dynamics_reports_path_and_torsions():
+    pytest.importorskip("mdtraj")
+    frames = list(range(0, 51, 10))
+    data = results.dynamics(
+        DATA_IN, "interacting_waters.pdb", "interacting_waters.dcd", "UNK", None, frames
+    )
+    assert len(data["path"]) == len(frames) and len(data["path"][0]) == 3
+    assert isinstance(data["torsions"], list)
+    for torsion in data["torsions"]:
+        assert len(torsion["atoms"]) == 4 and len(torsion["angles"]) == len(frames)
+
+
+def test_interaction_distances_follow_the_trajectory(tmp_path):
+    import MDAnalysis as mda
+    import numpy as np
+    import pandas as pd
+
+    pdb, traj = str(DATA_IN / "interacting_waters.pdb"), str(DATA_IN / "interacting_waters.dcd")
+    universe = mda.Universe(pdb, traj)
+    ligand = universe.select_atoms("resname UNK and not name H*")[0]
+    oxygen = universe.select_atoms(f"protein and name O* and around 6 index {ligand.index}")[0]
+    residue = oxygen.residue
+    carbons = residue.atoms.select_atoms("element C and not name C CA")
+    hydrophobic = f"{residue.resid}{residue.resname}A_{ligand.id}_hydrophobic"
+    hbond = f"{residue.resid}{residue.resname}A_{ligand.id}_Acceptor_hbond"
+    row = {
+        "FRAME": 0,
+        "RESNR": residue.resid,
+        "RESTYPE": residue.resname,
+        "RESCHAIN": "nan",
+        "LIGCOO": str(tuple(ligand.position)),
+        "PROTCOO": str(tuple(oxygen.position)),
+        hydrophobic: 1,
+        hbond: 1,
+    }
+    (tmp_path / "BindingModes_residue").mkdir()
+    pd.DataFrame([row]).to_csv(tmp_path / "BindingModes_residue" / "df_all.csv", index=False)
+
+    frames = [0, 25, 50]
+    data = results.interaction_distances(
+        tmp_path, "BindingModes_residue", pdb, traj, [hydrophobic, hbond], frames
+    )
+    for k, frame in enumerate(frames):
+        universe.trajectory[frame]
+        closest = np.linalg.norm(carbons.positions - ligand.position, axis=1).min()
+        direct = np.linalg.norm(oxygen.position - ligand.position)
+        assert abs(data["distances"][hydrophobic]["values"][k] - closest) < 0.01
+        assert abs(data["distances"][hbond]["values"][k] - direct) < 0.01
+    assert data["distances"][hbond]["cutoff"] > 3
+
+
+def test_atom_measures_and_streamed_frames():
+    import numpy as np
+
+    pdb, traj = "interacting_waters.pdb", "interacting_waters.dcd"
+    sets = [[0, 1], [0, 1, 2], [0, 1, 2, 3]]
+    data = results.atom_measures(DATA_IN, pdb, traj, sets, [0, 3, 999])
+    assert data["frames"] == [0, 3] and len(data["values"]) == 3
+    assert all(0 <= a <= 180 for a in data["values"][1])
+    assert all(-180 <= a <= 180 for a in data["values"][2])
+    atoms = results.stream_atoms(DATA_IN, pdb, traj, "UNK", None)
+    n_atoms = sum(1 for line in open(DATA_IN / pdb) if line.startswith(("ATOM", "HETATM")))
+    assert 0 < len(atoms) < n_atoms and list(atoms) == sorted(atoms)
+    batch = np.frombuffer(results.frame_batch(DATA_IN, pdb, traj, 48, 16, "UNK", None), "<f4")
+    assert batch.size == 3 * 3 * len(atoms)  # frames 48-50 of the 51
+    full = np.frombuffer(results.frame_coordinates(DATA_IN, pdb, traj, 49), "<f4").reshape(-1, 3)
+    assert np.allclose(batch.reshape(3, -1, 3)[1], full[atoms])
+
+
+def test_api_trajectory_routes(client):
+    ref = {"root": str(DATA_IN), "pdb": "interacting_waters.pdb", "traj": "interacting_waters.dcd"}
+    measured = client.post(
+        "/api/results/measure", json={**ref, "sets": [[0, 1]], "frames": [0, 1]}
+    )
+    assert measured.status_code == 200 and len(measured.get_json()["values"][0]) == 2
+    pose = client.post(
+        "/api/results/pose-rmsd", json={**ref, "ligand": "UNK", "frameA": 0, "frameB": 0}
+    ).get_json()
+    assert pose == {"pocket": 0.0, "shape": 0.0}
+    atoms = client.get("/api/results/stream-atoms", query_string={**ref, "ligand": "UNK"})
+    assert atoms.status_code == 200
+    batch = client.get(
+        "/api/results/coords-batch", query_string={**ref, "ligand": "UNK", "start": 0, "count": 2}
+    )
+    assert len(batch.data) == 2 * 3 * 4 * len(atoms.get_json())
+
+
+def test_frame_fitted_onto_another_frame():
+    import MDAnalysis as mda
+    import numpy as np
+
+    pdb, traj = "interacting_waters.pdb", "interacting_waters.dcd"
+    fitted = np.frombuffer(results.frame_coordinates(DATA_IN, pdb, traj, 40, fit_to=0), "<f4")
+    raw = np.frombuffer(results.frame_coordinates(DATA_IN, pdb, traj, 40), "<f4")
+    reference = np.frombuffer(results.frame_coordinates(DATA_IN, pdb, traj, 0), "<f4")
+    universe = mda.Universe(str(DATA_IN / pdb))
+    backbone = universe.select_atoms("backbone").indices
+
+    def rmsd(a, b):
+        a, b = a.reshape(-1, 3)[backbone], b.reshape(-1, 3)[backbone]
+        return float(np.sqrt(((a - b) ** 2).sum(axis=1).mean()))
+
+    assert rmsd(fitted, reference) <= rmsd(raw, reference) + 1e-4
+    # A rigid move keeps every distance within the frame.
+    assert (
+        abs(np.linalg.norm(fitted[:3] - fitted[3:6]) - np.linalg.norm(raw[:3] - raw[3:6])) < 1e-3
+    )
+
+
+def test_measures_of_known_geometry():
+    import MDAnalysis as mda
+    import numpy as np
+
+    pdb, traj = "interacting_waters.pdb", "interacting_waters.dcd"
+    universe = mda.Universe(str(DATA_IN / pdb), str(DATA_IN / traj))
+    universe.trajectory[7]
+    p = universe.atoms.positions[[10, 11, 12]].astype("f8")
+    data = results.atom_measures(DATA_IN, pdb, traj, [[10, 11], [10, 11, 12]], [7])
+    assert abs(data["values"][0][0] - np.linalg.norm(p[0] - p[1])) < 0.01
+    u, v = p[0] - p[1], p[2] - p[1]
+    angle = np.degrees(np.arccos(u @ v / np.linalg.norm(u) / np.linalg.norm(v)))
+    assert abs(data["values"][1][0] - angle) < 0.01
+
+
+def test_pose_rmsd_between_frames():
+    pose = results.pose_rmsd(
+        DATA_IN, "interacting_waters.pdb", "interacting_waters.dcd", "UNK", None, 0, 40
+    )
+    # Fitting the ligands onto each other can only lower the RMSD.
+    assert 0 < pose["shape"] <= pose["pocket"] + 1e-6

@@ -5,6 +5,7 @@ import {BindingMode} from '../../compute/derive';
 import {drawBarcode, frameAxis, positionAt} from '../charts/barcode';
 import {FeatureView, ResultsContext} from '../context';
 import {Ligand2D} from './ligand2d';
+import {ModeComparison} from './mode-compare';
 import {LigandNetwork} from './network2d';
 
 const TOP = 10;
@@ -74,6 +75,7 @@ export class ModesPanel {
   private chips = new Map<string, HTMLElement>();
   private ligand: Ligand2D;
   private network: LigandNetwork;
+  private comparison: ModeComparison;
   private emphasis: string[] = [];
   private disposers: (() => void)[] = [];
   private resize = new ResizeObserver(() => this.drawStrips());
@@ -82,13 +84,14 @@ export class ModesPanel {
     const toggle = (ids: string[]) => ctx.toggleHidden(ids);
     this.ligand = new Ligand2D(ctx.root, ctx.summary.peptide ? null : ctx.summary.ligand, toggle, (ids) => this.hover(ids));
     this.network = new LigandNetwork(ctx, toggle);
+    this.comparison = new ModeComparison(ctx);
     this.el = h('div', null,
       h('div', {class: 'oa-panel-head'},
         h('div', null, h('h3', null, 'Binding modes'),
           h('div', {class: 'oa-small oa-muted'},
             'Frames with the same set of interactions above the threshold form one mode, as in openmmdl analysis. Recomputed live from df_all.csv.')),
         thresholdControl(ctx)),
-      this.stripInfo, this.strip, this.detail);
+      this.stripInfo, this.strip, this.detail, this.comparison.el);
     this.resize.observe(this.strip);
     this.timeline.addEventListener('mousemove', (e) => {
       const p = positionAt(this.timeline, e, ctx.nFrames);
@@ -344,6 +347,7 @@ export class ModesPanel {
   dispose(): void {
     this.resize.disconnect();
     this.network.dispose();
+    this.comparison.dispose();
     this.disposers.forEach((d) => d());
   }
 }
